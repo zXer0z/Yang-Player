@@ -1,3 +1,4 @@
+# Gradle / Android / NDK
 /.gradle/
 /.kotlin/
 /.tools/
@@ -6,9 +7,32 @@
 **/.cxx/
 /local.properties
 /keystore.properties
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
 *.jks
 *.keystore
-*.apk
-*.aab
 *.log
 *.hprof
+
+# IDE / Editores
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Web (Astro / Node)
+website/node_modules/
+website/dist/
+website/.astro/
+website/.env*
+npm-debug.log*

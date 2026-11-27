@@ -6,7 +6,7 @@
 
 Reproductor de música para Android. Junta la música del teléfono, tu servidor Navidrome y YouTube en una sola app, con un motor de audio propio escrito en C.
 
-[![Release](https://img.shields.io/github/v/release/zXer0z/Yang-Player?style=flat-square&color=E5A93C&label=release)](https://github.com/zXer0z/Yang-Player/releases/latest)
+[![Release](https://img.shields.io/github/v/release/zXer0z/Yang-Player?style=flat-square&color=E5A93C&label=release&logo=github)](https://github.com/zXer0z/Yang-Player/releases/latest)
 [![Descargas](https://img.shields.io/github/downloads/zXer0z/Yang-Player/total?style=flat-square&color=4C566A&label=descargas)](https://github.com/zXer0z/Yang-Player/releases)
 ![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
@@ -31,13 +31,26 @@ Reproductor de música para Android. Junta la música del teléfono, tu servidor
 
 ## Funciones
 
-- **Música local**: canciones, álbumes, artistas, carpetas, favoritos y playlists. Ordena, filtra y revisa tus estadísticas de escucha.
-- **Navidrome**: conecta tu servidor por HTTPS o por IP local/VPN y elige entre el archivo original o un bitrate reducido.
-- **YouTube**: búsqueda, recomendaciones y cuenta opcional. Video con selector de calidad, PiP y comentarios, y descarga de audio o video.
-- **Hi-Fi**: salida por AudioTrack, AAudio u OpenSL ES, EQ paramétrico de 10 bandas, preamplificador, limitador, perfiles por salida (altavoz, Bluetooth, jack, USB) y monitor de espectro, pico y RMS.
-- **Letras y datos**: letras sincronizadas de LRCLIB, carátulas y metadatos que falten, y extractos de Wikipedia. Nada de esto modifica tus archivos.
-- **Aspecto**: portada clásica o en vinilo, fondo con los colores de la carátula, tema OLED y color de acento a elegir.
-- **Yin Control**: app complementaria que puede encargarse de la salida de audio en dispositivos compatibles. Ver [Yin Control](https://github.com/zXer0z/Yin-Control).
+| Área | Qué incluye |
+| :--- | :--- |
+| **Música local** | Canciones, álbumes, artistas, carpetas, favoritos y playlists. Ordenación, filtros y estadísticas de escucha. |
+| **Navidrome** | Conexión por HTTPS o IP local/VPN, eligiendo entre el archivo original o un bitrate reducido. |
+| **YouTube** | Búsqueda, recomendaciones y cuenta opcional. Video con selector de calidad, PiP, comentarios y descarga de audio o video. |
+| **Hi-Fi** | Salida por `AudioTrack`, `AAudio` u `OpenSL ES`, EQ paramétrico de 10 bandas, preamplificador, limitador, perfiles por salida (altavoz, Bluetooth, jack, USB) y monitor de espectro, pico y RMS. |
+| **Letras y datos** | Letras sincronizadas de LRCLIB, carátulas y metadatos faltantes, y extractos de Wikipedia. |
+| **Aspecto** | Portada clásica o en vinilo, fondo con los colores de la carátula, tema OLED y color de acento a elegir. |
+| **Yin Control** | App complementaria que puede encargarse del procesado y la salida en dispositivos compatibles. Ver [Yin Control](https://github.com/zXer0z/Yin-Control). |
+
+```mermaid
+flowchart LR
+    S["Local · Navidrome · YouTube"] --> E["Motor propio en C<br/>(AudioTrack · AAudio · OpenSL ES)"]
+    E --> O["Salida de audio"]
+    S -.->|"Opcional (root)"| Y["Yin Control<br/>(DSP FFmpeg 64-bit)"]
+    Y -.-> O
+```
+
+> [!NOTE]
+> El completado de letras, carátulas y datos de Wikipedia nunca modifica tus archivos de audio.
 
 ## Instalación
 
@@ -55,11 +68,21 @@ cd Yang-Player
 ./gradlew.bat :app:assembleRelease
 ```
 
-El APK queda en `app/build/outputs/apk/release/`. En Linux/macOS usa `./gradlew`; si el NDK está en otra ruta, pasa `-PndkPath=...`.
+El APK queda en `app/build/outputs/apk/release/`.
 
-El build se firma con el keystore de depuración de tu equipo (`Prepare-DebugSigning.ps1` lo crea si no existe). Un APK firmado con otra clave no puede actualizar una instalación de la release oficial. Para que tus builds de Yang y Yin se comuniquen, fírmalos con la misma clave o usa `-PyinCertSha256=...` / `-PyangCertSha256=...`.
+<details>
+<summary>Notas de compilación en Linux/macOS y firma con Yin Control</summary>
 
-Más detalle en [docs/](docs): [motor de audio](docs/audio-engine.md), [puente con Yin](docs/yin-bridge.md) y [metadatos y letras](docs/metadata-completion.md). La web está en [`website/`](website) (Astro).
+- En Linux/macOS usa `./gradlew` en lugar de `./gradlew.bat`; si el NDK está en otra ruta, pasa `-PndkPath=...`.
+- El build se firma con el keystore de depuración de tu equipo (`Prepare-DebugSigning.ps1` lo crea si no existe). Un APK firmado con otra clave no puede actualizar una instalación de la release oficial.
+- Para que tus builds de Yang y Yin se comuniquen, fírmalos con la misma clave o usa `-PyinCertSha256=...` / `-PyangCertSha256=...`.
+
+</details>
+
+## Documentación y web
+
+- Detalles técnicos en [docs/](docs): [motor de audio](docs/audio-engine.md), [puente con Yin](docs/yin-bridge.md) y [metadatos y letras](docs/metadata-completion.md).
+- Código de la web en [`website/`](website) (Astro).
 
 ## Licencia
 
