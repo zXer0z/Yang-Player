@@ -6,12 +6,30 @@
 
 <p>Reproductor de música para Android con biblioteca local, Navidrome, YouTube y motor de audio propio en C.</p>
 
-<p><b>Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Sin root</b></p>
+<p>
+  <a href="https://github.com/zXer0z/Yang-Player/releases/latest">
+    <img src="https://img.shields.io/github/v/release/zXer0z/Yang-Player?style=for-the-badge&logo=github&label=Release&color=E5A93C" alt="Última versión">
+  </a>
+  <a href="https://github.com/zXer0z/Yang-Player/releases">
+    <img src="https://img.shields.io/github/downloads/zXer0z/Yang-Player/total?style=for-the-badge&label=Descargas&color=2E3440" alt="Descargas totales">
+  </a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0 o superior">
+  <img src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin y Jetpack Compose">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/zXer0z/Yang-Player?style=for-the-badge&label=Licencia&color=4C566A" alt="Licencia GPL-3.0">
+  </a>
+</p>
 
 <p>
-  <a href="https://zxer0z.github.io/Yang-Player/">Web del proyecto</a> &nbsp;·&nbsp;
-  <a href="https://github.com/zXer0z/Yang-Player/releases/latest">Descargar APK</a> &nbsp;·&nbsp;
-  <a href="#compilar">Compilar</a>
+  <a href="https://zxer0z.github.io/Yang-Player/">
+    <img src="https://img.shields.io/badge/Web_del_proyecto-10110D?style=flat-square&logo=astro&logoColor=white" alt="Web de Yang Player">
+  </a>
+  <a href="https://github.com/zXer0z/Yang-Player/releases/latest">
+    <img src="https://img.shields.io/badge/Descargar_APK-E5A93C?style=flat-square&logo=android&logoColor=10110D" alt="Descargar APK">
+  </a>
+  <a href="https://github.com/zXer0z/Yin-Control">
+    <img src="https://img.shields.io/badge/Yin_Control-3B82F6?style=flat-square" alt="Yin Control">
+  </a>
 </p>
 
 </div>
@@ -20,30 +38,32 @@
 
 ## Capturas
 
-<p align="center">
+<div align="center">
   <table>
     <tr>
+      <th>Inicio · YouTube</th>
       <th>Canciones</th>
       <th>Reproductor</th>
       <th>Hi-Fi</th>
     </tr>
     <tr>
-      <td><img src="docs/screenshots/songs.webp" width="240" alt="Lista de canciones con orden y filtros"></td>
-      <td><img src="docs/screenshots/player.png" width="240" alt="Reproductor de Yang"></td>
-      <td><img src="docs/screenshots/hifi.png" width="240" alt="Perfiles de Hi-Fi"></td>
+      <td><img src="docs/screenshots/youtube.png" width="200" alt="Inicio de Yang con selector de Dispositivo, Navidrome y YouTube"></td>
+      <td><img src="docs/screenshots/songs.webp" width="200" alt="Lista de canciones con orden y filtros"></td>
+      <td><img src="docs/screenshots/player.png" width="200" alt="Reproductor de Yang"></td>
+      <td><img src="docs/screenshots/hifi.png" width="200" alt="Perfiles de Hi-Fi"></td>
     </tr>
   </table>
-</p>
+</div>
 
 <details>
-<summary><b>Menú de reproducción</b></summary>
+<summary><b>Ver menú de reproducción</b></summary>
 <br>
 <p align="center">
-  <img src="docs/screenshots/playback-options.png" width="320" alt="Aleatorio, repetición y temporizador dentro del menú">
+  <img src="docs/screenshots/playback-options.png" width="300" alt="Aleatorio, repetición y temporizador dentro del menú">
 </p>
 </details>
 
-<sub>Las portadas musicales mostradas pertenecen a sus respectivos titulares; este repositorio no distribuye música.</sub>
+<sub>Las portadas y miniaturas pertenecen a sus respectivos titulares; este repositorio no distribuye música.</sub>
 
 ---
 
@@ -98,8 +118,8 @@
       <p>
         Cambia entre Dispositivo, Navidrome y YouTube en Inicio y Canciones.
         Incluye recomendaciones, autosugerencias, cuenta conectada opcional,
-        reproductor de video con selector de calidad y comentarios, y descarga de
-        audio o video a la carpeta que elijas.
+        reproductor de video con selector de calidad, PiP y comentarios, además
+        de descarga de audio o video a la carpeta que elijas.
       </p>
     </td>
     <td width="50%" valign="top">
@@ -117,24 +137,7 @@
 
 ---
 
-## Arquitectura
-
-| Módulo | Función |
-|---|---|
-| `ui/` | Pantallas en Compose, reproductor, cola y biblioteca |
-| `player/` | `MediaSession`, restauración de sesión, temporizador e historial |
-| `audio/` + `cpp/` | Procesamiento PCM en C y backends de salida |
-| `data/` + `lyrics/` | Biblioteca local, metadatos, Wikipedia, estadísticas y letras |
-| `online/` | Catálogo, cuenta, reproducción y descargas de YouTube |
-| `shared/yin-bridge/` | Protocolo autenticado para comunicarse con Yin Control |
-
-Documentación técnica: [Motor de audio](docs/audio-engine.md) · [Puente con Yin](docs/yin-bridge.md) · [Metadatos y letras](docs/metadata-completion.md) · [Funciones de reproducción](docs/library-features.md)
-
----
-
 ## Compilar
-
-Cada repositorio se compila por separado; Yang no necesita el código de Yin para usar su motor local.
 
 **Requisitos:** JDK 17, Android SDK 36, Build Tools 36.0.0 y NDK r27c (`27.2.12479018`). El wrapper incluido usa Gradle 8.9. Configura `JAVA_HOME` y la ruta del SDK mediante `ANDROID_HOME` o un `local.properties` propio.
 
@@ -151,17 +154,17 @@ El APK queda en `app/build/outputs/apk/release/app-release.apk` (también hay `.
 
 La configuración pública firma los builds con el keystore estándar de desarrollo de tu equipo (`Prepare-DebugSigning.ps1` crea uno si falta; no se publica ninguna clave privada). Para conectar compilaciones propias de Yang y Yin, compila ambas con el mismo keystore o pasa `-PyinCertSha256=...` / `-PyangCertSha256=...` según corresponda.
 
-### Web del proyecto
+<details>
+<summary><b>Documentación técnica y web</b></summary>
+<br>
 
-La web está en `website/` (Astro) y se publica en GitHub Pages desde `main`:
+- [Motor de audio](docs/audio-engine.md)
+- [Puente con Yin](docs/yin-bridge.md)
+- [Metadatos y letras](docs/metadata-completion.md)
+- [Funciones de reproducción](docs/library-features.md)
+- **Web (`website/`):** construida con Astro y publicada en GitHub Pages desde `main` (`cd website && npm ci && npm run dev`).
 
-```sh
-cd website
-npm ci
-npm run dev
-```
-
-`npm run build` genera los archivos estáticos en `website/dist/`.
+</details>
 
 ---
 
