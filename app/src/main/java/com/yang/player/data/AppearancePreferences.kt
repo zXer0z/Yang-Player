@@ -103,3 +103,4 @@ class AppearancePreferences private constructor(context: Context) {
         }
     }
 }
+

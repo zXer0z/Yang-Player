@@ -129,6 +129,7 @@ import com.yang.player.data.ThemeMode
 import com.yang.player.ui.theme.LocalArtworkAccent
 import com.yang.player.ui.components.LyricsPane
 import com.yang.player.ui.components.QueuePane
+import com.yang.player.ui.components.YouTubeVideoActions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -156,6 +157,8 @@ internal fun FullPlayerModal(
     playbackPositionMs: StateFlow<Long>? = null,
     durationMs: Long,
     video: YouTubeVideoState? = null,
+    videoActions: YouTubeVideoActions,
+    pictureInPicture: Boolean = false,
     loadRelatedVideos: suspend (Song) -> List<Song> = { emptyList() },
     onPlaySuggestedVideo: (Song) -> Unit = {},
     onYouTubeDownload: (Song) -> Unit = {},
@@ -215,6 +218,8 @@ internal fun FullPlayerModal(
             durationMs = durationMs,
             palette = palette,
             themeMode = themeMode,
+            actions = videoActions,
+            pictureInPicture = pictureInPicture,
             onDismiss = onDismiss,
             loadRelated = loadRelatedVideos,
             onPlaySuggested = onPlaySuggestedVideo,
@@ -726,7 +731,9 @@ internal fun FullPlayerModal(
             onCreateCloudPlaylist = onCreateCloudPlaylist,
             onAddToCloudPlaylist = onAddToCloudPlaylist,
             artworkPalette = palette,
-            playbackControls = { com.yang.player.ui.components.PlaybackModesRow(isShuffle, repeatMode, onShuffle, onRepeat) }
+            playbackControls = { com.yang.player.ui.components.PlaybackModesRow(isShuffle, repeatMode, onShuffle, onRepeat) },
+            watchLater = videoActions.preferences.watchLater.any { it.id == song.id },
+            onWatchLater = videoActions.onSave
         )
     }
 }
@@ -1076,3 +1083,5 @@ private fun PlayerNavButton(
         )
     }
 }
+
+

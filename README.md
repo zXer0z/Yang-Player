@@ -1,67 +1,142 @@
-<p align="center"><img src="docs/assets/yang-icon.png" width="112" alt="Logo de Yang Player"></p>
-<h1 align="center">Yang Player</h1>
-<p align="center">Tu biblioteca, tus portadas y tu sonido.</p>
-<p align="center"><b>Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Motor nativo en C</b></p>
-<p align="center"><a href="https://zxer0z.github.io/Yang-Player/">Web de Yang</a> · <a href="https://github.com/zXer0z/Yang-Player/releases/latest">Descargar APK</a> · <a href="#compilar">Compilar</a></p>
+<div align="center">
 
-Yang reproduce tu biblioteca local y la música de tu propio servidor Navidrome. La interfaz toma sus colores de la carátula y el motor local permite ajustar el sonido para cada salida sin root. En dispositivos compatibles, **[Yin Control](https://github.com/zXer0z/Yin-Control)** puede encargarse de la salida de audio por el puente autenticado.
+<img src="docs/assets/yang-icon.png" width="112" alt="Logo de Yang Player">
 
-## Así se ve
+<h1>Yang Player</h1>
 
-Las portadas musicales pertenecen a sus respectivos titulares; no se distribuyen canciones en este repositorio.
+<p>Reproductor de música para Android con biblioteca local, Navidrome, YouTube y motor de audio propio en C.</p>
 
-<table><tr><th>Canciones</th><th>Reproductor</th><th>Hi-Fi</th></tr>
-<tr><td><img src="docs/screenshots/songs.webp" width="240" alt="Canciones con botones de orden y filtros"></td><td><img src="docs/screenshots/player.png" width="240" alt="Reproductor de Yang"></td><td><img src="docs/screenshots/hifi.png" width="240" alt="Perfiles de Hi-Fi"></td></tr></table>
+<p><b>Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Sin root</b></p>
 
-<details><summary>Menú de reproducción</summary>
-<p><img src="docs/screenshots/playback-options.png" width="320" alt="Aleatorio, repetición y temporizador dentro del menú"></p>
+<p>
+  <a href="https://zxer0z.github.io/Yang-Player/">Web del proyecto</a> &nbsp;·&nbsp;
+  <a href="https://github.com/zXer0z/Yang-Player/releases/latest">Descargar APK</a> &nbsp;·&nbsp;
+  <a href="#compilar">Compilar</a>
+</p>
+
+</div>
+
+---
+
+## Capturas
+
+<p align="center">
+  <table>
+    <tr>
+      <th>Canciones</th>
+      <th>Reproductor</th>
+      <th>Hi-Fi</th>
+    </tr>
+    <tr>
+      <td><img src="docs/screenshots/songs.webp" width="240" alt="Lista de canciones con orden y filtros"></td>
+      <td><img src="docs/screenshots/player.png" width="240" alt="Reproductor de Yang"></td>
+      <td><img src="docs/screenshots/hifi.png" width="240" alt="Perfiles de Hi-Fi"></td>
+    </tr>
+  </table>
+</p>
+
+<details>
+<summary><b>Menú de reproducción</b></summary>
+<br>
+<p align="center">
+  <img src="docs/screenshots/playback-options.png" width="320" alt="Aleatorio, repetición y temporizador dentro del menú">
+</p>
 </details>
 
-## Qué puedes hacer
+<sub>Las portadas musicales mostradas pertenecen a sus respectivos titulares; este repositorio no distribuye música.</sub>
 
-- Explorar canciones, álbumes, artistas, carpetas, favoritos y playlists locales.
-- Ordenar y filtrar Canciones desde dos controles independientes. Con Navidrome, también puedes ver solo las descargadas y elegir la calidad de reproducción.
-- Personalizar el tema, el acento y el estilo de la carátula en el reproductor.
-- Cambiar de canción deslizando la portada, ordenar la cola y recuperar la última sesión sin iniciar audio automáticamente.
-- Leer letras integradas o importadas; buscar letras sincronizadas en LRCLIB.
-- Completar datos o carátulas faltantes con una coincidencia revisada. Los complementos se guardan en Yang y conservan los archivos originales.
-- Ver un extracto de Wikipedia sobre álbumes y artistas, con enlace a la fuente y caché local.
-- Usar aleatorio, repetir cola/canción y programar una pausa por minutos o al terminar la pista, desde los tres puntos del player.
-- Consultar estadísticas locales de tiempo de escucha, canciones y artistas.
-- Elegir Dispositivo, Navidrome o YouTube en Inicio y Canciones. En YouTube, Inicio muestra recomendaciones y playlists, y Canciones ofrece autosugerencias y resultados paginados.
-- Deslizar hacia abajo en Inicio para actualizar YouTube. Conectar una cuenta añade sus recomendaciones y playlists personales.
-- Ver videos de YouTube con selector de calidad, pantalla completa, comentarios y sugerencias.
-- Descargar audio o video a una carpeta elegida y abrir los archivos desde Descargadas junto a Hi-Fi cuando YouTube está activo. Los audios también aparecen en Dispositivo.
-- Recibir avisos de versiones nuevas de GitHub Releases. Puedes comprobarlas en Tú → Ajustes → Buscar actualizaciones. Android confirma la instalación.
-- Usar un fondo desenfocado basado en la carátula en el reproductor y su menú con el tema dinámico. Los modos OLED y acento personalizado aplican sus propios colores.
-- Eliminar un archivo de audio permanentemente con confirmación de Android y actualizar sus referencias en la biblioteca.
+---
 
-## Tu sonido
+## Qué incluye
 
-Los controles de Hi-Fi permiten editar perfiles para altavoz, Bluetooth, Jack/AUX o USB y muestran qué salida está activa.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><b>Reproductor</b></p>
+      <p>
+        Portada en modo clásico o vinilo, fondo dinámico o desenfocado con los
+        colores de la carátula, tema OLED y acento personalizable. Desliza la
+        portada para cambiar de pista, ordena la cola, programa una pausa por
+        minutos o al terminar el tema y recupera tu última sesión sin iniciar
+        audio de golpe.
+      </p>
+    </td>
+    <td width="50%" valign="top">
+      <p><b>Biblioteca local</b></p>
+      <p>
+        Explora canciones, álbumes, artistas, carpetas, favoritos y playlists
+        locales. Ordena y filtra desde controles separados, consulta tus
+        estadísticas de escucha y elimina archivos de forma permanente con la
+        confirmación nativa de Android.
+      </p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <p><b>Sonido y Hi-Fi</b></p>
+      <p>
+        Motor PCM propio en C con AudioTrack, AAudio, OpenSL ES y modo Yang
+        Hi-Res (AAudio exclusivo cuando está disponible). Incluye EQ paramétrico
+        de 10 bandas, preamplificador, limitador, perfiles por salida
+        (altavoz, Bluetooth, Jack/AUX, USB) y monitor con espectro, pico, RMS y
+        factor de cresta.
+      </p>
+    </td>
+    <td width="50%" valign="top">
+      <p><b>Navidrome</b></p>
+      <p>
+        Conecta tu servidor desde <b>Tú → Conexión a servidor</b> usando HTTPS
+        o una IP privada en red local/VPN. Elige si reproducir el archivo
+        original o un bitrate reducido, filtra canciones descargadas y desliza
+        hacia abajo en <b>Canciones</b> para refrescar el catálogo.
+      </p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <p><b>YouTube integrado</b></p>
+      <p>
+        Cambia entre Dispositivo, Navidrome y YouTube en Inicio y Canciones.
+        Incluye recomendaciones, autosugerencias, cuenta conectada opcional,
+        reproductor de video con selector de calidad y comentarios, y descarga de
+        audio o video a la carpeta que elijas.
+      </p>
+    </td>
+    <td width="50%" valign="top">
+      <p><b>Letras, datos y puente con Yin</b></p>
+      <p>
+        Lee letras integradas o importadas, busca letras sincronizadas en LRCLIB,
+        completa carátulas y metadatos sin alterar los archivos originales y lee
+        extractos de Wikipedia. En dispositivos compatibles,
+        <a href="https://github.com/zXer0z/Yin-Control">Yin Control</a> puede
+        encargarse de la salida de audio por el puente autenticado.
+      </p>
+    </td>
+  </tr>
+</table>
 
-- EQ de diez bandas con frecuencia, ganancia y Q; preamplificador, margen automático y limitador.
-- AudioTrack, AAudio y OpenSL ES; Yang Hi-Res solicita AAudio exclusivo y negocia una alternativa compatible si no está disponible.
-- Formato PCM, frecuencia y búfer por perfil; telemetría que distingue el formato solicitado del flujo abierto.
-- El monitor muestra espectro, pico y RMS del PCM de entrada. El factor de cresta es la diferencia entre pico y RMS medidos en el mismo bloque de 400 ms.
-- Con Yin conectado, el estilo vinilo puede mostrar un espectro alrededor de la carátula. Las barras de volumen y progreso tienen un brillo animado, y Hi-Fi muestra el acceso a los controles de Yin.
-- Con una versión de Yin compatible con el puente de botones multimedia, las órdenes de los auriculares llegan a Yang cuando Yin administra la salida.
+---
 
-La telemetría describe el flujo abierto por la aplicación. La resolución física del DAC y el códec Bluetooth dependen del dispositivo.
+## Arquitectura
 
-## Navidrome
+| Módulo | Función |
+|---|---|
+| `ui/` | Pantallas en Compose, reproductor, cola y biblioteca |
+| `player/` | `MediaSession`, restauración de sesión, temporizador e historial |
+| `audio/` + `cpp/` | Procesamiento PCM en C y backends de salida |
+| `data/` + `lyrics/` | Biblioteca local, metadatos, Wikipedia, estadísticas y letras |
+| `online/` | Catálogo, cuenta, reproducción y descargas de YouTube |
+| `shared/yin-bridge/` | Protocolo autenticado para comunicarse con Yin Control |
 
-1. Abre **Tú → Conexión a servidor** y guarda la URL HTTPS de tu servidor Navidrome con tu usuario y contraseña.
-2. Activa **Usar biblioteca del servidor**.
-3. En **Canciones**, desliza hacia abajo desde arriba de la lista para consultar el catálogo actualizado.
+Documentación técnica: [Motor de audio](docs/audio-engine.md) · [Puente con Yin](docs/yin-bridge.md) · [Metadatos y letras](docs/metadata-completion.md) · [Funciones de reproducción](docs/library-features.md)
 
-La URL se configura en el dispositivo. Desde **Filtros y opciones → Calidad de reproducción** puedes elegir el archivo original o un perfil con bitrate reducido.
+---
 
 ## Compilar
 
 Cada repositorio se compila por separado; Yang no necesita el código de Yin para usar su motor local.
 
-**Requisitos:** JDK 17, Android SDK 36, Build Tools 36.0.0 y NDK r27c (`27.2.12479018`). El Gradle Wrapper incluido usa Gradle 8.9. Configura `JAVA_HOME` y la ubicación del SDK mediante `ANDROID_HOME` o un `local.properties` propio.
+**Requisitos:** JDK 17, Android SDK 36, Build Tools 36.0.0 y NDK r27c (`27.2.12479018`). El wrapper incluido usa Gradle 8.9. Configura `JAVA_HOME` y la ruta del SDK mediante `ANDROID_HOME` o un `local.properties` propio.
 
 ```powershell
 git clone https://github.com/zXer0z/Yang-Player.git
@@ -72,28 +147,13 @@ cd Yang-Player
 ./gradlew.bat :app:assembleRelease --console=plain
 ```
 
-APK: `app/build/outputs/apk/release/app-release.apk`. También se incluye `gradlew` para sistemas Unix. Un NDK ya existente puede indicarse con `-PndkPath=RUTA_AL_NDK`.
+El APK queda en `app/build/outputs/apk/release/app-release.apk` (también hay `./gradlew` para Unix y puedes pasar `-PndkPath=RUTA_AL_NDK` si ya tienes el NDK instalado).
 
-La configuración pública firma los builds de desarrollo con el keystore estándar de Android de tu equipo. El script prepara uno si falta; **no se publica ninguna clave privada**. Para conectar builds propios de Yang y Yin, compila ambos con ese mismo keystore. Si usas firmas distintas, pasa a Yang `-PyinCertSha256=HUELLA_SHA256_DE_YIN` y a Yin `-PyangCertSha256=HUELLA_SHA256_DE_YANG`. El puente comprueba los certificados en ambas direcciones. Un APK firmado con otra clave no puede actualizar una instalación existente con distinta firma.
+La configuración pública firma los builds con el keystore estándar de desarrollo de tu equipo (`Prepare-DebugSigning.ps1` crea uno si falta; no se publica ninguna clave privada). Para conectar compilaciones propias de Yang y Yin, compila ambas con el mismo keystore o pasa `-PyinCertSha256=...` / `-PyangCertSha256=...` según corresponda.
 
-## Arquitectura y documentación
+### Web del proyecto
 
-| Pieza | Responsabilidad |
-|---|---|
-| `ui/` | Pantallas Compose, player, cola y biblioteca |
-| `player/` | MediaSession, sesión, temporizador y registro de escucha |
-| `audio/` + `cpp/` | Procesamiento PCM y backends de salida |
-| `data/` + `lyrics/` | Biblioteca, metadatos, Wikipedia, historial y letras |
-| `online/` | Catálogo, cuenta y reproducción online |
-| `shared/yin-bridge/` | Protocolo compartido de comunicación con Yin |
-
-[Motor de audio](docs/audio-engine.md) · [Puente con Yin](docs/yin-bridge.md) · [Metadatos y letras](docs/metadata-completion.md) · [Funciones de reproducción](docs/library-features.md).
-
-El historial de escucha se guarda en el dispositivo. Las funciones online consultan sus proveedores correspondientes para el catálogo, las letras y los metadatos. Media3 usa los decodificadores de Android y puede recurrir a la [extensión FFmpeg de Jellyfin](https://github.com/jellyfin/jellyfin-androidx-media).
-
-## Web del proyecto
-
-La web está en `website/` y GitHub Pages la actualiza desde `main`. Para abrir una copia local con Node.js 22.12 o posterior:
+La web está en `website/` (Astro) y se publica en GitHub Pages desde `main`:
 
 ```sh
 cd website
@@ -101,14 +161,62 @@ npm ci
 npm run dev
 ```
 
-`npm run build` genera el sitio estático en `website/dist/`.
+`npm run build` genera los archivos estáticos en `website/dist/`.
 
-## Estado del proyecto
+---
 
-Proyecto en desarrollo, usado en un LG V60. La compilación release usa R8; las comprobaciones funcionales y de escucha se realizan manualmente en el teléfono. La compatibilidad con cada ruta de audio depende de Android, del dispositivo y de su implementación de audio.
+## Preguntas frecuentes
 
-## Licencias y créditos
+<details>
+<summary><b>¿El formato que muestra Hi-Fi es exactamente lo que llega al DAC o a mis auriculares?</b></summary>
+<br>
 
-La aplicación combinada conserva la licencia **GPL-3.0-or-later** declarada por el proyecto y NewPipeExtractor; consulta [LICENSE](LICENSE) y [los avisos incluidos](app/src/main/assets/licenses/NewPipe-NOTICES.md). Las dependencias conservan sus propias licencias. Los JAR usados están en `app/libs` y sus huellas en [dependency-sha256.json](docs/dependency-sha256.json).
+La telemetría distingue el formato solicitado del flujo abierto por la aplicación en Android. La resolución física del DAC interno o externo y el códec Bluetooth real dependen del dispositivo y del sistema.
 
-Wikipedia conserva su atribución y CC BY-SA 4.0 en los extractos. LRCLIB proporciona las búsquedas de letras; el catálogo de Apple, las coincidencias de metadatos. La integración de YouTube es **no oficial**, mediante NewPipeExtractor; Yang no está afiliado con esos servicios.
+</details>
+
+<details>
+<summary><b>¿Cómo configuro Navidrome si uso red local o VPN?</b></summary>
+<br>
+
+Ve a **Tú → Conexión a servidor** e introduce la URL de tu servidor junto con tu usuario y contraseña. Puedes usar HTTPS público o una dirección HTTP privada si accedes dentro de tu LAN o mediante VPN. Luego activa **Usar biblioteca del servidor**.
+
+</details>
+
+<details>
+<summary><b>¿Completar metadatos o carátulas modifica mis archivos de audio?</b></summary>
+<br>
+
+No. Los complementos de carátulas, datos o letras se guardan dentro de Yang para conservar intactos tus archivos originales. En el caso de descargas desde YouTube, puedes completar metadatos o eliminar el archivo desde el menú de cada descarga.
+
+</details>
+
+<details>
+<summary><b>¿Cómo recibo actualizaciones de la app?</b></summary>
+<br>
+
+Yang comprueba si hay versiones nuevas en GitHub Releases. Puedes revisarlo manualmente en **Tú → Ajustes → Buscar actualizaciones** y Android te pedirá confirmación antes de instalar. Un APK firmado con otra clave no puede actualizar una instalación previa con distinta firma.
+
+</details>
+
+---
+
+## Créditos y fuentes
+
+<p align="center">
+  <a href="https://github.com/TeamNewPipe/NewPipeExtractor"><b>NewPipeExtractor</b></a> &nbsp;·&nbsp;
+  <a href="https://lrclib.net"><b>LRCLIB</b></a> &nbsp;·&nbsp;
+  <a href="https://www.wikipedia.org"><b>Wikipedia</b></a> &nbsp;·&nbsp;
+  <a href="https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/"><b>Apple Catalog</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/jellyfin/jellyfin-androidx-media"><b>Jellyfin FFmpeg (referencia Media3)</b></a>
+</p>
+
+---
+
+## Licencia y aviso
+
+Yang Player se distribuye bajo **GPL-3.0-or-later** junto con NewPipeExtractor v0.26.5. Consulta [LICENSE](LICENSE), los avisos en [NewPipe-NOTICES.md](app/src/main/assets/licenses/NewPipe-NOTICES.md) y las huellas de las dependencias en `app/libs` dentro de [dependency-sha256.json](docs/dependency-sha256.json).
+
+- Wikipedia conserva su atribución y licencia CC BY-SA 4.0 en los extractos mostrados.
+- La integración con YouTube es **no oficial** mediante NewPipeExtractor; este proyecto no está afiliado a YouTube, Apple, LRCLIB ni Wikipedia.
+- Proyecto en desarrollo probado principalmente en un LG V60; el software se entrega tal cual, sin garantías.

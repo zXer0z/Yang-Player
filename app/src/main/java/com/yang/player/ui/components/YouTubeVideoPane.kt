@@ -7,22 +7,28 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -36,14 +42,17 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.yang.player.R
 import com.yang.player.model.Song
 import com.yang.player.online.YouTubeVideo
 import com.yang.player.online.OnlinePlayback
 import com.yang.player.online.YouTubeVideoQuality
+import com.yang.player.online.YouTubeChapter
+import com.yang.player.online.YouTubeCaption
 import com.yang.player.player.VideoClock
+import com.yang.player.ui.theme.LocalArtworkAccent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -60,6 +69,10 @@ internal class YouTubeVideoState {
     var renderedQuality by mutableStateOf<YouTubeVideoQuality?>(null)
     var syncingAudio by mutableStateOf(false)
     var buffering by mutableStateOf(false)
+    var chapters by mutableStateOf(emptyList<YouTubeChapter>())
+    var captions by mutableStateOf(emptyList<YouTubeCaption>())
+    var caption by mutableStateOf<YouTubeCaption?>(null)
+    var speed by mutableFloatStateOf(1f)
     var aspectRatio by mutableStateOf(16f / 9f)
     var request by mutableIntStateOf(0)
         private set
@@ -107,8 +120,13 @@ internal fun rememberYouTubeVideo(
     val latestHold by rememberUpdatedState(holdAudio)
     LaunchedEffect(state, state.request) {
         try {
-            state.qualities = YouTubeVideo.qualities(song.mediaUri, refresh = state.request != 0)
-            state.quality = state.qualities.firstOrNull { it.resolution <= 720 }
+            val details = YouTubeVideo.details(song.mediaUri, refresh = state.request != 0)
+            state.qualities = details.qualities
+            state.chapters = details.chapters
+            state.captions = details.captions
+            state.caption = details.captions.firstOrNull { it.label == state.caption?.label && it.language == state.caption?.language }
+            state.quality = state.qualities.firstOrNull { it.resolution <= 720 && it.fps <= 30 }
+                ?: state.qualities.firstOrNull { it.resolution <= 720 }
                 ?: state.qualities.lastOrNull()
             if (state.quality == null) {
                 state.error = "No hay calidades de video compatibles."
@@ -125,14 +143,15 @@ internal fun rememberYouTubeVideo(
             awaitVideoBuffer(state, clock = { latestClock(song.id) }, holdAudio = { latestHold(song.id) })
         }
     }
-    LaunchedEffect(state, state.quality, lifecycle) {
+    LaunchedEffect(state, state.quality, state.caption, lifecycle) {
         val quality = state.quality ?: return@LaunchedEffect
+        val caption = state.caption
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val app = context.applicationContext
             val dataSource = withContext(Dispatchers.IO) { OnlinePlayback.videoFactory(app) }
             val renderers = DefaultRenderersFactory(app).setEnableDecoderFallback(true)
             val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 35_000, 2_500, 3_500)
+                .setBufferDurationsMs(15_000, 35_000, 800, 1_200)
                 .setBackBuffer(5_000, true)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
@@ -143,7 +162,7 @@ internal fun rememberYouTubeVideo(
                 video.volume = 0f
                 video.trackSelectionParameters = video.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, caption == null)
                     .build()
                 video.addListener(object : Player.Listener {
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -164,6 +183,11 @@ internal fun rememberYouTubeVideo(
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
+                        if (state.player === video && caption != null && state.caption == caption) {
+                            state.caption = null
+                            state.notice = "No se pudieron cargar los subtítulos seleccionados."
+                            return
+                        }
                         if (state.player === video && state.quality == quality &&
                             !state.lowerQuality(quality, "tras un error de reproducción")
                         ) {
@@ -172,10 +196,16 @@ internal fun rememberYouTubeVideo(
                         }
                     }
                 })
+                val subtitles = listOfNotNull(caption?.let {
+                    MediaItem.SubtitleConfiguration.Builder(it.uri)
+                        .setMimeType(it.mimeType).setLanguage(it.language).setLabel(it.label)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+                })
                 val item = MediaItem.Builder().setUri(quality.uri).setMimeType(quality.mimeType)
                     .setCustomCacheKey(quality.itag.takeIf { it > 0 }?.let { "yt-video:${song.mediaUri}:$it" })
+                    .setSubtitleConfigurations(subtitles)
                     .build()
-                val source = ProgressiveMediaSource.Factory(dataSource).createMediaSource(item)
+                val source = DefaultMediaSourceFactory(dataSource).createMediaSource(item)
                 video.setMediaSource(source, latestClock(song.id)?.positionMs ?: 0L)
                 state.player = video
                 video.prepare()
@@ -229,8 +259,8 @@ private suspend fun awaitVideoBuffer(
                 if (!canPlay && resumeAudio == null) resumeAudio = holdAudio()
                 if (resumeAudio != null && video != null && quality != null) {
                     val buffered = video.bufferedPosition
-                    if (reachedEnd || (canPlay && abs(video.currentPosition - target) <= 180L &&
-                        hasVideoReserve(target, buffered, video.duration))
+                    if (reachedEnd || (canPlay && abs(video.currentPosition - target) <= 220L &&
+                        hasVideoReserve(target, buffered, video.duration, reserveMs = 1_200L))
                     ) {
                         resumeAudio?.invoke()
                         resumeAudio = null
@@ -247,7 +277,7 @@ private suspend fun awaitVideoBuffer(
                 }
             }
             state.syncingAudio = resumeAudio != null
-            delay(75L)
+            delay(if (resumeAudio != null) 40L else 75L)
         }
     } finally {
         state.syncingAudio = false
@@ -255,9 +285,14 @@ private suspend fun awaitVideoBuffer(
     }
 }
 
-internal fun hasVideoReserve(positionMs: Long, bufferedPositionMs: Long, durationMs: Long): Boolean {
+internal fun hasVideoReserve(
+    positionMs: Long,
+    bufferedPositionMs: Long,
+    durationMs: Long,
+    reserveMs: Long = 3_500L
+): Boolean {
     val remainingMs = if (durationMs > 0L) (durationMs - positionMs - 150L).coerceAtLeast(0L) else Long.MAX_VALUE
-    return bufferedPositionMs >= positionMs && bufferedPositionMs - positionMs >= minOf(3_500L, remainingMs)
+    return bufferedPositionMs >= positionMs && bufferedPositionMs - positionMs >= minOf(reserveMs, remainingMs)
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -329,8 +364,9 @@ private suspend fun syncVideo(
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-internal fun YouTubeVideoSurface(state: YouTubeVideoState, modifier: Modifier = Modifier) {
-    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+internal fun YouTubeVideoSurface(state: YouTubeVideoState, modifier: Modifier, controlsTint: Color) {
+    val accent = LocalArtworkAccent.current
+    Box(modifier, contentAlignment = Alignment.Center) {
         state.player?.let { player ->
             AndroidView(
                 factory = { context ->
@@ -343,9 +379,28 @@ internal fun YouTubeVideoSurface(state: YouTubeVideoState, modifier: Modifier = 
             )
         }
         if (state.error == null && (state.player == null || state.waitingForFrame || state.buffering || state.syncingAudio)) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
-                if (state.syncingAudio) Text("Cargando video…", color = Color.White)
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(controlsTint.copy(alpha = 0.58f))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(28.dp),
+                    color = accent,
+                    trackColor = accent.copy(alpha = 0.22f),
+                    strokeWidth = 2.5.dp
+                )
+                if (state.syncingAudio || state.player == null) {
+                    Text(
+                        text = "Cargando video…",
+                        color = accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }

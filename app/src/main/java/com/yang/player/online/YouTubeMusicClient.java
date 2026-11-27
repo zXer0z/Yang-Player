@@ -273,12 +273,17 @@ final class YouTubeMusicClient {
             JSONObject sectionObj = contents.optJSONObject(i);
             if (sectionObj == null) continue;
             JSONObject carousel = sectionObj.optJSONObject("musicCarouselShelfRenderer");
+            if (carousel == null) carousel = sectionObj.optJSONObject("musicImmersiveCarouselShelfRenderer");
+            if (carousel == null) carousel = sectionObj.optJSONObject("musicShelfRenderer");
+            if (carousel == null) carousel = sectionObj.optJSONObject("gridRenderer");
             if (carousel == null) continue;
 
-            String headerTitle = "Recomendados";
+            String headerTitle = runsText(carousel.optJSONObject("title"));
             JSONObject header = carousel.optJSONObject("header");
             if (header != null) {
                 JSONObject basicHeader = header.optJSONObject("musicCarouselShelfBasicHeaderRenderer");
+                if (basicHeader == null) basicHeader = header.optJSONObject("musicImmersiveCarouselShelfHeaderRenderer");
+                if (basicHeader == null) basicHeader = header.optJSONObject("gridHeaderRenderer");
                 if (basicHeader != null) {
                     headerTitle = runsText(basicHeader.optJSONObject("title"));
                 }
@@ -287,6 +292,7 @@ final class YouTubeMusicClient {
 
             HomeSection section = new HomeSection(headerTitle);
             JSONArray items = carousel.optJSONArray("contents");
+            if (items == null) items = carousel.optJSONArray("items");
             if (items != null) {
                 for (int j = 0; j < items.length(); j++) {
                     JSONObject itemObj = items.optJSONObject(j);

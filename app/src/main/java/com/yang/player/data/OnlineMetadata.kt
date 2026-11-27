@@ -19,7 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
+import java.net.HttpURLConnection 
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -42,12 +42,25 @@ class OnlineMetadata private constructor(private val context: Context) {
     val changes = revision.asStateFlow()
     private val writeLock = Mutex()
 
-    private fun key(song: Song) = MessageDigest.getInstance("SHA-256")
-        .digest(song.mediaUri.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun sha256(value: String) = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private fun key(song: Song) = sha256(song.mediaUri)
+
+    private fun pathKey(song: Song): String? = song.dataPath.trim().takeIf { it.isNotBlank() }?.let { "path:${sha256(it)}" }
+
+    private fun readSavedJson(song: Song): String? =
+        prefs.getString(key(song), null) ?: pathKey(song)?.let { prefs.getString(it, null) }
+
+    private fun writeSavedJson(song: Song, payload: String): Boolean {
+        val editor = prefs.edit().putString(key(song), payload)
+        pathKey(song)?.let { editor.putString(it, payload) }
+        return editor.commit()
+    }
 
     fun apply(song: Song): Song {
         if (song.isOnline) return song
-        val raw = prefs.getString(key(song), null) ?: return song
+        val raw = readSavedJson(song) ?: return song
         val saved = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
         val customTitle = saved.optString("title").takeIf { it.isNotBlank() } ?: song.title
         val customArtist = saved.optString("artist").takeIf { it.isNotBlank() } ?: song.artist
@@ -63,7 +76,7 @@ class OnlineMetadata private constructor(private val context: Context) {
 
     fun hasCustomArtwork(song: Song): Boolean {
         if (song.isOnline) return false
-        val raw = prefs.getString(key(song), null) ?: return false
+        val raw = readSavedJson(song) ?: return false
         val saved = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
         val cover = saved.optString("artwork")
         return cover.isNotBlank() && File(cover).isFile
@@ -71,7 +84,7 @@ class OnlineMetadata private constructor(private val context: Context) {
 
     fun hasCustomChanges(song: Song): Boolean {
         if (song.isOnline) return false
-        return prefs.contains(key(song))
+        return prefs.contains(key(song)) || pathKey(song)?.let(prefs::contains) == true
     }
 
     suspend fun hasArtwork(song: Song): Boolean = withContext(Dispatchers.IO) {
@@ -128,7 +141,7 @@ class OnlineMetadata private constructor(private val context: Context) {
         withContext(Dispatchers.IO) {
             require(!song.isOnline) { "Esta opción es para canciones locales." }
             val k = key(song)
-            val saved = JSONObject(prefs.getString(k, "{}")!!)
+            val saved = JSONObject(readSavedJson(song) ?: "{}")
             if (title.isNotBlank()) saved.put("title", title.trim())
             if (artist.isNotBlank()) saved.put("artist", artist.trim())
             if (album.isNotBlank()) saved.put("album", album.trim())
@@ -158,7 +171,7 @@ class OnlineMetadata private constructor(private val context: Context) {
                 }
             }
 
-            require(prefs.edit().putString(k, saved.toString()).commit()) { "No se pudieron guardar los datos." }
+            require(writeSavedJson(song, saved.toString())) { "No se pudieron guardar los datos." }
             revision.value++
             "Cambios guardados en Yang."
         }
@@ -169,7 +182,9 @@ class OnlineMetadata private constructor(private val context: Context) {
             val k = key(song)
             val file = File(context.filesDir, "completed_artwork/$k.jpg")
             if (file.exists()) file.delete()
-            prefs.edit().remove(k).commit()
+            val editor = prefs.edit().remove(k)
+            pathKey(song)?.let(editor::remove)
+            editor.commit()
             revision.value++
             "Etiquetas restablecidas a las originales."
         }
@@ -195,7 +210,7 @@ class OnlineMetadata private constructor(private val context: Context) {
         withContext(Dispatchers.IO) {
             require(!song.isOnline) { "Esta opción es para canciones locales." }
             val k = key(song)
-            val saved = JSONObject(prefs.getString(k, "{}")!!)
+            val saved = JSONObject(readSavedJson(song) ?: "{}")
             val message = when (kind) {
                 CompletionKind.METADATA -> {
                     if (match.title.isNotBlank()) saved.put("title", match.title.trim())
@@ -222,7 +237,7 @@ class OnlineMetadata private constructor(private val context: Context) {
                 }
             }
             if (kind != CompletionKind.LYRICS) {
-                require(prefs.edit().putString(k, saved.toString()).commit()) { "No se pudieron guardar los datos." }
+                require(writeSavedJson(song, saved.toString())) { "No se pudieron guardar los datos." }
             }
             revision.value++
             message
@@ -233,8 +248,12 @@ class OnlineMetadata private constructor(private val context: Context) {
         var url = URL(address)
         repeat(5) {
             val host = url.host.lowercase()
+            val allowedArtworkHost = host == "mzstatic.com" || host.endsWith(".mzstatic.com") ||
+                host == "ytimg.com" || host.endsWith(".ytimg.com") ||
+                host == "ggpht.com" || host.endsWith(".ggpht.com") ||
+                host == "googleusercontent.com" || host.endsWith(".googleusercontent.com")
             require(url.protocol == "https" && url.userInfo == null &&
-                if (artwork) host == "mzstatic.com" || host.endsWith(".mzstatic.com")
+                if (artwork) allowedArtworkHost
                 else host in setOf("itunes.apple.com", "lrclib.net")) { "La fuente devolvió una dirección no válida." }
             coroutineContext.ensureActive()
             val connection = url.openConnection() as HttpURLConnection

@@ -34,6 +34,7 @@ import com.yang.player.model.Song
 import com.yang.player.player.MusicPlayerController
 import com.yang.player.online.OnlineCoordinator
 import com.yang.player.online.YouTubeDownloads
+import com.yang.player.online.YouTubeHistoryItem
 import com.yang.player.ui.components.NavigationTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,6 +193,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val youtubeFavoriteSongs: StateFlow<List<Song>> = combine(online.knownTracks, history.profile) { tracks, profile ->
         tracks.filter { it.id in profile.favoriteIds }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    internal val youtubeHistory = combine(online.knownTracks, history.profile) { tracks, profile ->
+        tracks.mapNotNull { song ->
+            val stats = profile.tracks[song.id]?.takeIf { it.lastPlayedAt > 0 } ?: return@mapNotNull null
+            YouTubeHistoryItem(song, stats.resumePositionMs) to stats.lastPlayedAt
+        }.sortedByDescending { it.second }.map { it.first }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val _suggestedSongs = MutableStateFlow<List<Song>>(emptyList())
     val suggestedSongs = _suggestedSongs.asStateFlow()
     private val _recommendedAlbums = MutableStateFlow<List<Album>>(emptyList())
@@ -285,6 +292,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             playerState.map { it.currentSong?.id }.distinctUntilChanged().collect {
+                playerState.value.currentSong?.let(online::rememberSong)
                 // Refresh off-screen; do not reshuffle a carousel under the user's finger.
                 if (_selectedTab.value != NavigationTab.INICIO) refreshHomeRecommendations()
             }
@@ -296,6 +304,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private fun checkSmartDjPrefetch(pos: Long) {
         val state = playerState.value
         val cur = state.currentSong ?: return
+        if (cur.isOnline) {
+            if (state.isPlaying && state.durationMs > 0 && state.durationMs - pos in 1..12_000L &&
+                state.nextIndex < 0 && lastPrefetchedSongId != cur.id && online.preferences.value.autoplay
+            ) {
+                lastPrefetchedSongId = cur.id
+                playerController.requestAutomaticUpcoming(cur) { online.recommendSearchQueue(cur) }
+            }
+            return
+        }
         if (!state.isPlaying) return
         val dur = state.durationMs
         if (dur <= 0L || dur - pos > 12_000L) return
@@ -342,6 +359,52 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (playerState.value.currentSong?.id == song.id) togglePlayPause() else playSong(song, queue)
     }
 
+    fun playYouTubeSearchSong(song: Song) {
+        if (playerState.value.currentSong?.id == song.id && playerController.usesRecommendedQueue) {
+            togglePlayPause()
+        } else {
+            startYouTube(song)
+        }
+    }
+
+    private fun startYouTube(song: Song, positionMs: Long = 0L) {
+        online.rememberSong(song)
+        playerController.playSong(song, startPositionMs = positionMs, loadUpcoming = {
+            if (online.preferences.value.autoplay) online.recommendSearchQueue(song) else emptyList()
+        })
+    }
+
+    internal fun resumeYouTube(item: YouTubeHistoryItem) {
+        if (playerState.value.currentSong?.id == item.song.id) {
+            if (!playerState.value.isPlaying && !playerState.value.isBuffering) {
+                playerController.seekTo(item.positionMs)
+                playerController.togglePlayPause()
+            }
+        } else {
+            startYouTube(item.song, item.positionMs)
+        }
+        showFullPlayer()
+    }
+
+    internal fun setYouTubeAutoplay(enabled: Boolean) {
+        online.setAutoplay(enabled)
+        if (!enabled) {
+            playerController.clearAutomaticUpcoming(cancelLoad = true)
+        } else {
+            val state = playerState.value
+            state.currentSong?.takeIf { it.isOnline && state.nextIndex < 0 }?.let { seed ->
+                playerController.requestAutomaticUpcoming(seed) { online.recommendSearchQueue(seed) }
+            }
+        }
+    }
+
+    internal fun dismissYouTubeRecommendation(song: Song, channel: Boolean) {
+        if (channel) online.quietChannel(song) else online.hideRecommendation(song)
+        playerController.clearAutomaticUpcoming { !online.preferences.value.allows(it) }
+    }
+
+    internal fun setYouTubeVideoSpeed(speed: Float) = playerController.setVideoSpeed(speed)
+
     fun playSuggestedVideo(song: Song) {
         val state = playerState.value
         if (state.currentSong?.id == song.id) return
@@ -356,10 +419,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun retryPlayback() {
-        val state = playerState.value
-        state.currentSong?.let { playerController.playSong(it, state.queue, playbackPositionMs.value, state.currentIndex) }
-    }
+    fun retryPlayback() = playerController.retryPlayback()
 
     fun playAlbum(album: Album) {
         val albumSongs = collections.value.songsByAlbum(album.id)
@@ -745,10 +805,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun handleQueueEnded() {
+        val current = playerState.value.currentSong ?: return
+        if (current.isOnline) {
+            if (online.preferences.value.autoplay) {
+                playerController.requestAutomaticUpcoming(current) { online.recommendSearchQueue(current) }
+            }
+            return
+        }
         val config = com.yang.player.data.AppearancePreferences.get(getApplication()).config.value
         if (!config.roonRadioEnabled) return
-
-        val current = playerState.value.currentSong ?: return
         val currentQueue = playerState.value.queue
         val queueIds = currentQueue.map { it.id }.toSet()
         val songs = _allSongs.value

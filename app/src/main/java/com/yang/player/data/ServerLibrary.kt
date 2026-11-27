@@ -39,6 +39,19 @@ internal data class ServerLyricText(val value: String, val language: String?)
 internal data class LibraryTrack(val song: Song, val filename: String, val mime: String, val navidromeId: String)
 internal data class LibraryPage(val tracks: List<LibraryTrack>, val nextOffset: Int?)
 
+internal fun isPrivateNavidromeHost(host: String): Boolean {
+    val parts = host.split('.')
+    if (parts.size != 4) return false
+    val octets = parts.map { part ->
+        if (!part.matches(Regex("0|[1-9][0-9]{0,2}"))) return false
+        part.toInt().takeIf { it in 0..255 } ?: return false
+    }
+    return octets[0] == 10 ||
+        (octets[0] == 172 && octets[1] in 16..31) ||
+        (octets[0] == 192 && octets[1] == 168) ||
+        (octets[0] == 100 && octets[1] in 64..127)
+}
+
 internal class LibraryLogin(val base: String, val user: String, val password: String) {
     val id = digest("SHA-256", "$base\n$user").take(16)
 
@@ -81,7 +94,8 @@ internal object ServerLibrary {
         val base = address.trim().trimEnd('/')
         val uri = runCatching { URI(base) }.getOrNull()
         val validHost = uri?.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null
-        require(validHost && uri?.scheme == "https") { "Ingresa una URL HTTPS válida para tu servidor Navidrome." }
+        val allowed = uri?.scheme == "https" || (uri?.scheme == "http" && isPrivateNavidromeHost(uri.host.orEmpty()))
+        require(validHost && allowed) { "Ingresa una URL HTTPS o una dirección IP privada con HTTP para Navidrome." }
         require(user.isNotBlank() && password.isNotBlank()) { "Ingresa el usuario y la contraseña de Navidrome." }
         return LibraryLogin(base, user.trim(), password)
     }

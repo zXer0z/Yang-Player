@@ -9,11 +9,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,7 +27,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 data class AccountInfo(val name: String = "Usuario", val handle: String = "", val avatar: String? = null, val connected: Boolean = false)
-data class OnlinePlaylist(val id: String, val title: String, val subtitle: String, val image: String?)
+data class OnlinePlaylist(val id: String, val title: String, val subtitle: String, val image: String?, val publicUrl: String? = null)
 data class OnlineShelf(val title: String, val songs: List<Song>, val playlists: List<OnlinePlaylist>)
 internal enum class YouTubeDiscovery(val label: String, val query: String) {
     VIDEOS("Videos", "videos populares entretenimiento Perú"),
@@ -32,6 +36,8 @@ internal enum class YouTubeDiscovery(val label: String, val query: String) {
 }
 data class OnlineState(
     val query: String = "", val suggestions: List<String> = emptyList(), val results: List<Song> = emptyList(),
+    val searchType: YouTubeSearchType = YouTubeSearchType.VIDEOS,
+    val resultChannels: List<YouTubeChannel> = emptyList(), val resultPlaylists: List<OnlinePlaylist> = emptyList(),
     val shelves: List<OnlineShelf> = emptyList(), val playlists: List<OnlinePlaylist> = emptyList(),
     val searching: Boolean = false, val loadingHome: Boolean = false,
     val homeError: String? = null, val searchError: String? = null, val accountError: String? = null,
@@ -40,6 +46,16 @@ data class OnlineState(
     val correctedQuery: String = "", val resultTitle: String = "", val showingResults: Boolean = false,
     val cacheAvailable: Boolean = false
 )
+
+internal data class YouTubePreferences(
+    val watchLater: List<Song> = emptyList(),
+    val following: List<YouTubeChannel> = emptyList(),
+    val hiddenTracks: Set<String> = emptySet(),
+    val quietChannels: Set<String> = emptySet(),
+    val autoplay: Boolean = true
+) {
+    fun allows(song: Song): Boolean = song.id !in hiddenTracks && song.artist.trim().lowercase(Locale.ROOT) !in quietChannels
+}
 
 /** Adapts the account implementation from MP3_player to the Compose/Media3 app. */
 class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
@@ -62,18 +78,220 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     private var searchGeneration = 0L
     private var homeGeneration = 0L
     private var nextSearchPage: Page? = null
+    private var activeSearchType = YouTubeSearchType.VIDEOS
+    private val personalPreferences = context.getSharedPreferences("youtube_experience", Context.MODE_PRIVATE)
+    private val _preferences = MutableStateFlow(readPreferences())
+    internal val preferences = _preferences.asStateFlow()
+    private val _channel = MutableStateFlow<YouTubeChannelPage?>(null)
+    internal val channel = _channel.asStateFlow()
+    private var channelJob: Job? = null
+    private var reopenChannel: (() -> Unit)? = null
+    private var channelContent: YouTubeCatalog.ChannelContent? = null
+    private var nextChannelVideos: Page? = null
+    private var nextChannelPlaylists: Page? = null
+
+    private fun readPreferences(): YouTubePreferences = runCatching {
+        val json = JSONObject(personalPreferences.getString("data", "{}") ?: "{}")
+        val channels = json.optJSONArray("following") ?: JSONArray()
+        YouTubePreferences(
+            watchLater = json.optJSONArray("later")?.songs().orEmpty(),
+            following = (0 until channels.length()).mapNotNull { index -> channels.optJSONObject(index)?.let {
+                val url = it.optString("url")
+                if (url.isBlank()) null else YouTubeChannel(url, it.optString("name"), it.optString("image").ifBlank { null })
+            } },
+            hiddenTracks = json.optJSONArray("hidden")?.strings().orEmpty().toSet(),
+            quietChannels = json.optJSONArray("quiet")?.strings().orEmpty().toSet(),
+            autoplay = json.optBoolean("autoplay", true)
+        )
+    }.getOrDefault(YouTubePreferences())
+
+    private fun editPreferences(edit: (YouTubePreferences) -> YouTubePreferences) {
+        val value = edit(_preferences.value)
+        _preferences.value = value
+        val channels = JSONArray()
+        value.following.forEach { channels.put(JSONObject().put("url", it.url).put("name", it.name).put("image", it.image)) }
+        val json = JSONObject().put("later", songsJson(value.watchLater)).put("following", channels)
+            .put("hidden", JSONArray(value.hiddenTracks)).put("quiet", JSONArray(value.quietChannels)).put("autoplay", value.autoplay)
+        personalPreferences.edit().putString("data", json.toString()).apply()
+    }
+
+    internal fun toggleWatchLater(song: Song) = editPreferences { current ->
+        val existing = current.watchLater.filterNot { it.id == song.id }
+        current.copy(watchLater = if (existing.size == current.watchLater.size) listOf(song) + existing else existing)
+    }
+
+    internal fun toggleFollowing(channel: YouTubeChannel) = editPreferences { current ->
+        val existing = current.following.filterNot { it.url == channel.url }
+        current.copy(following = if (existing.size == current.following.size) existing + channel else existing)
+    }
+
+    internal fun hideRecommendation(song: Song) = editPreferences { it.copy(hiddenTracks = it.hiddenTracks + song.id) }
+    internal fun quietChannel(song: Song) = editPreferences { it.copy(quietChannels = it.quietChannels + song.artist.trim().lowercase(Locale.ROOT)) }
+    internal fun setAutoplay(enabled: Boolean) = editPreferences { it.copy(autoplay = enabled) }
+
+    internal fun openChannel(channel: YouTubeChannel) = openChannel(channel) { channel }
+
+    internal fun openChannel(song: Song) = openChannel(YouTubeChannel("", song.artist)) { YouTubeCatalog.uploader(song) }
+
+    private fun openChannel(preview: YouTubeChannel, resolve: () -> YouTubeChannel) {
+        channelJob?.cancel()
+        reopenChannel = { openChannel(preview, resolve) }
+        channelContent = null
+        nextChannelVideos = null
+        nextChannelPlaylists = null
+        _channel.value = YouTubeChannelPage(preview)
+        channelJob = scope.launch {
+            try {
+                val (content, videos, playlists) = withContext(Dispatchers.IO) {
+                    val page = YouTubeCatalog.channel(resolve())
+                    val videoResult = async { runCatching { page.items(false) } }
+                    val playlistResult = async { runCatching { page.items(true) } }
+                    val videoPage = videoResult.await()
+                    val playlistPage = playlistResult.await()
+                    if (videoPage.isFailure && playlistPage.isFailure) videoPage.getOrThrow()
+                    Triple(page, videoPage.getOrDefault(YouTubeCatalog.Results(failed = true)), playlistPage.getOrDefault(YouTubeCatalog.Results(failed = true)))
+                }
+                channelContent = content
+                nextChannelVideos = videos.next
+                nextChannelPlaylists = playlists.next
+                _channel.value = YouTubeChannelPage(content.channel, videos.songs.distinctBy(Song::id), playlists.playlists.distinctBy(OnlinePlaylist::id),
+                    loading = false, hasMoreVideos = videos.next != null, hasMorePlaylists = playlists.next != null,
+                    error = if (videos.failed || playlists.failed) "Algunas publicaciones no se pudieron cargar." else null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _channel.value = YouTubeChannelPage(preview, loading = false, error = "No se pudo abrir este canal.")
+            }
+        }
+    }
+
+    internal fun retryChannel() { reopenChannel?.invoke() }
+
+    internal fun loadMoreChannel(playlists: Boolean) {
+        val current = _channel.value ?: return
+        val content = channelContent ?: return
+        val next = (if (playlists) nextChannelPlaylists else nextChannelVideos) ?: return
+        if (current.loading || current.loadingMore) return
+        _channel.value = current.copy(loadingMore = true, error = null)
+        channelJob = scope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { content.items(playlists, next) }
+                if (playlists) nextChannelPlaylists = page.next else nextChannelVideos = page.next
+                _channel.value = current.copy(videos = (current.videos + page.songs).distinctBy(Song::id),
+                    playlists = (current.playlists + page.playlists).distinctBy(OnlinePlaylist::id),
+                    hasMoreVideos = nextChannelVideos != null, hasMorePlaylists = nextChannelPlaylists != null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _channel.value = current.copy(error = "No se pudieron cargar más publicaciones.")
+            }
+        }
+    }
+
+    internal fun closeChannel() {
+        channelJob?.cancel()
+        reopenChannel = null
+        channelContent = null
+        _channel.value = null
+    }
+
+    internal suspend fun followingUploads(channels: List<YouTubeChannel>, refresh: Boolean): List<Song> = withContext(Dispatchers.IO) {
+        val parallel = Semaphore(3)
+        val outcomes = channels.map { channel -> async {
+            parallel.withPermit {
+                runCatching {
+                    val key = "uploads:${channel.url}"
+                    val cached = if (refresh) null else memo.read(key, 15 * 60_000)?.optJSONArray("songs")?.songs()
+                    cached ?: YouTubeCatalog.channel(channel).items(false).songs.take(10).also {
+                        memo.write(key, JSONObject().put("songs", songsJson(it)))
+                    }
+                }
+            }
+        } }.awaitAll()
+        if (outcomes.isNotEmpty() && outcomes.all { it.isFailure }) outcomes.first().getOrThrow()
+        outcomes.flatMap { it.getOrDefault(emptyList()) }.distinctBy(Song::id).sortedByDescending(Song::dateAdded)
+    }
 
     fun rememberSong(song: Song) {
-        if (!song.isOnline) return
+        if (!song.isOnline || _knownTracks.value.firstOrNull() == song) return
         val songs = (listOf(song) + _knownTracks.value).distinctBy { it.id }.take(300)
         _knownTracks.value = songs
         historyPreferences.edit().putString("saved_tracks", songsJson(songs).toString()).apply()
     }
 
     suspend fun relatedVideos(seed: Song): List<Song> = withContext(Dispatchers.IO) {
+        val related = relatedTracks(seed).ifEmpty {
+            if (seed.artist.isBlank()) emptyList() else OnlineAudio.search("${seed.artist} music").map(::song)
+        }
+        related.filter { it.mediaUri != seed.mediaUri && _preferences.value.allows(it) }.distinctBy(Song::id)
+    }
+
+    internal suspend fun recommendSearchQueue(seed: Song): List<Song> = withContext(Dispatchers.IO) {
+        val related = try {
+            relatedTracks(seed)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val selected = YouTubeSearchQueue.select(seed, related.filter(_preferences.value::allows))
+        val artist = YouTubeSearchQueue.artist(seed)
+        if (selected.isNotEmpty() || artist.isBlank()) return@withContext selected
+
+        val alternatives = OnlineAudio.search("$artist music").map(::song)
+        YouTubeSearchQueue.select(seed, alternatives.filter(_preferences.value::allows))
+    }
+
+    private fun relatedTracks(seed: Song): List<Song> {
         val uri = Uri.parse(seed.mediaUri)
         val track = OnlineTrack(uri, seed.title, seed.artist, seed.album, OnlineAudio.id(uri), seed.durationMs)
-        OnlineAudio.related(track).map(::song).filter { it.mediaUri != seed.mediaUri }.distinctBy { it.id }
+        return OnlineAudio.related(track).map(::song)
+    }
+
+    suspend fun findTrack(title: String, artist: String, album: String = "", expectedDurationMs: Long = 0L): Song? = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        if (cleanTitle.isBlank()) return@withContext null
+        val queries = listOfNotNull(
+            "$cleanTitle $cleanArtist audio".trim().takeIf { cleanArtist.isNotBlank() },
+            "$cleanTitle $cleanArtist".trim()
+        ).distinct()
+        var best: Song? = null
+        var bestScore = Int.MIN_VALUE
+        val titleNorm = cleanTitle.lowercase(Locale.ROOT)
+        val artistNorm = cleanArtist.lowercase(Locale.ROOT)
+        for (query in queries) {
+            val candidates = runCatching { OnlineAudio.search(query).map(::song) }.getOrDefault(emptyList())
+            for (candidate in candidates.take(10)) {
+                var score = 0
+                val candTitle = candidate.title.lowercase(Locale.ROOT)
+                val candArtist = candidate.artist.lowercase(Locale.ROOT)
+                if (candTitle.contains(titleNorm)) score += 40
+                if (artistNorm.isNotBlank() && (candArtist.contains(artistNorm) || candTitle.contains(artistNorm))) score += 25
+                if (candArtist.endsWith("- topic") || candTitle.contains("official audio") || candTitle.contains("audio oficial")) score += 15
+                if (candTitle.contains("cover") || candTitle.contains("karaoke") || candTitle.contains("slowed") || candTitle.contains("sped up")) score -= 35
+                if (expectedDurationMs > 0L && candidate.durationMs > 0L) {
+                    val diffSec = kotlin.math.abs(candidate.durationMs - expectedDurationMs) / 1000L
+                    score += when {
+                        diffSec <= 5 -> 35
+                        diffSec <= 15 -> 20
+                        diffSec <= 30 -> 5
+                        diffSec > 90 -> -40
+                        else -> -10
+                    }
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    best = candidate
+                }
+            }
+            if (best != null && bestScore >= 50) break
+        }
+        best?.copy(
+            title = cleanTitle,
+            artist = cleanArtist.ifBlank { best.artist },
+            album = album.ifBlank { best.album }
+        )
     }
 
     internal suspend fun discover(category: YouTubeDiscovery, refresh: Boolean): List<Song> = withContext(Dispatchers.IO) {
@@ -200,28 +418,41 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     fun search(value: String = _state.value.query) {
         val query = value.trim().take(200)
         if (query.isBlank()) return
+        YouTubeCatalog.playlistLink(query)?.let { openPlaylist(it); return }
+        YouTubeCatalog.channelLink(query)?.let { openChannel(it); return }
+        val directVideo = query.startsWith("https://") || query.startsWith("http://")
+        val type = if (directVideo) YouTubeSearchType.VIDEOS else _state.value.searchType
+        activeSearchType = type
         suggestionJob?.cancel(); searchJob?.cancel()
         val generation = ++searchGeneration
         nextSearchPage = null
         val accountScope = OnlineHomeCache.scope(context)
-        _state.update { it.copy(query = query, suggestions = emptyList(), results = emptyList(), searching = true,
+        _state.update { it.copy(query = query, searchType = type, suggestions = emptyList(), results = emptyList(), searching = true,
+            resultChannels = emptyList(), resultPlaylists = emptyList(),
             showingResults = true, resultTitle = query, correctedQuery = "", searchError = null,
             activePlaylist = null, loadingMore = false, hasMoreResults = false, moreError = null) }
         rememberQuery(accountScope, query)
         searchJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val page = OnlineAudio.searchPage(query)
-                    val songs = page.songs.map(::song).distinctBy(Song::id)
-                    memo.write("search:$query", JSONObject().put("corrected", page.correctedQuery).put("songs", songsJson(songs)))
-                    Triple(songs, page.correctedQuery, page.nextPage)
+                    val page = if (directVideo) {
+                        YouTubeCatalog.Results(songs = OnlineAudio.searchPage(query).songs.map(::song))
+                    } else {
+                        YouTubeCatalog.search(query, type)
+                    }
+                    if (page.songs.isNotEmpty()) memo.write(searchCacheKey(query, type),
+                        JSONObject().put("corrected", page.corrected).put("songs", songsJson(page.songs)))
+                    page
                 }
                 if (generation != searchGeneration || accountScope != OnlineHomeCache.scope(context)) return@launch
-                nextSearchPage = result.third
-                _state.update { it.copy(results = result.first, correctedQuery = result.second, hasMoreResults = nextSearchPage != null) }
+                nextSearchPage = result.next
+                _state.update { it.copy(results = result.songs.distinctBy(Song::id),
+                    resultChannels = result.channels.distinctBy(YouTubeChannel::url),
+                    resultPlaylists = result.playlists.distinctBy(OnlinePlaylist::id),
+                    correctedQuery = result.corrected, hasMoreResults = result.next != null) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                val saved = withContext(Dispatchers.IO) { memo.read("search:$query", 30 * 60_000) }
+                val saved = withContext(Dispatchers.IO) { memo.read(searchCacheKey(query, type), 30 * 60_000) }
                 if (generation != searchGeneration || accountScope != OnlineHomeCache.scope(context)) return@launch
                 val cachedSongs = saved?.optJSONArray("songs")?.songs().orEmpty()
                 _state.update {
@@ -234,22 +465,37 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         }
     }
 
+    internal fun selectSearchType(type: YouTubeSearchType) {
+        val current = _state.value
+        if (type == current.searchType) return
+        _state.update { it.copy(searchType = type) }
+        val query = current.query.ifBlank { current.resultTitle.takeIf { current.activePlaylist == null }.orEmpty() }
+        if (query.isNotBlank() && !query.contains("://")) search(query)
+    }
+
+    private fun searchCacheKey(query: String, type: YouTubeSearchType) =
+        if (type == YouTubeSearchType.VIDEOS) "search:$query" else "search:${type.name}:$query"
+
     fun searchMore() {
         val current = _state.value
         val page = nextSearchPage ?: return
         if (current.searching || current.loadingMore || !current.hasMoreResults) return
         val generation = searchGeneration
         val accountScope = OnlineHomeCache.scope(context)
+        val type = activeSearchType
         _state.update { it.copy(loadingMore = true, moreError = null) }
         searchJob = scope.launch {
             try {
-                val (songs, followingPage) = withContext(Dispatchers.IO) {
-                    val result = OnlineAudio.searchMore(current.resultTitle, page)
-                    result.songs.map(::song) to result.nextPage
+                val result = withContext(Dispatchers.IO) {
+                    current.activePlaylist?.publicUrl?.let { YouTubeCatalog.playlist(it, page) }
+                        ?: YouTubeCatalog.search(current.resultTitle, type, page)
                 }
                 if (generation != searchGeneration || accountScope != OnlineHomeCache.scope(context)) return@launch
-                nextSearchPage = followingPage
-                _state.update { it.copy(results = (it.results + songs).distinctBy(Song::id), hasMoreResults = followingPage != null) }
+                nextSearchPage = result.next
+                _state.update { it.copy(results = if (current.activePlaylist == null) (it.results + result.songs).distinctBy(Song::id) else it.results + result.songs,
+                    resultChannels = (it.resultChannels + result.channels).distinctBy(YouTubeChannel::url),
+                    resultPlaylists = (it.resultPlaylists + result.playlists).distinctBy(OnlinePlaylist::id),
+                    hasMoreResults = result.next != null) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (generation == searchGeneration) _state.update { it.copy(moreError = error.message ?: "No se pudieron cargar más resultados") }
@@ -265,19 +511,24 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         nextSearchPage = null
         val accountScope = OnlineHomeCache.scope(context)
         _state.update { it.copy(showingResults = true, query = "", results = emptyList(), searching = true,
+            resultChannels = emptyList(), resultPlaylists = emptyList(),
             suggestions = emptyList(), resultTitle = value.title, correctedQuery = "", searchError = null,
             activePlaylist = value, loadingMore = false, hasMoreResults = false, moreError = null) }
         searchJob = scope.launch {
             try {
-                val songs = withContext(Dispatchers.IO) {
+                val page = withContext(Dispatchers.IO) {
+                    value.publicUrl?.let { return@withContext YouTubeCatalog.playlist(it) }
                     val key = "playlist:$accountScope:${value.id}"
-                    memo.read(key, 15 * 60_000)?.optJSONArray("songs")?.songs()
+                    val songs = memo.read(key, 15 * 60_000)?.optJSONArray("songs")?.songs()
                         ?: YouTubeMusicClient.fetchPlaylistTracks(context, value.id).map(::song).also {
                             memo.write(key, JSONObject().put("songs", songsJson(it)))
                         }
+                    YouTubeCatalog.Results(songs = songs)
                 }
                 if (generation == searchGeneration && accountScope == OnlineHomeCache.scope(context)) {
-                    _state.update { it.copy(results = songs) }
+                    nextSearchPage = page.next
+                    _state.update { it.copy(results = page.songs, hasMoreResults = page.next != null,
+                        activePlaylist = page.title?.let { name -> value.copy(title = name) } ?: value) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -293,6 +544,7 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         suggestionJob?.cancel()
         nextSearchPage = null
         _state.update { it.copy(query = "", showingResults = false, suggestions = emptyList(), results = emptyList(),
+            resultChannels = emptyList(), resultPlaylists = emptyList(),
             resultTitle = "", correctedQuery = "", searching = false, searchError = null, activePlaylist = null,
             loadingMore = false, hasMoreResults = false, moreError = null) }
     }
@@ -307,12 +559,12 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         value.uri.toString(), OnlineAudio.imageUrl(value.uri).takeIf { it.startsWith("https://") }, format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0)
     private fun JSONArray.strings() = (0 until length()).map { optString(it) }.filter { it.isNotBlank() }
     private fun songsJson(songs: List<Song>) = JSONArray().apply { songs.forEach {
-        put(JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist).put("duration", it.durationMs).put("uri", it.mediaUri).put("art", it.artworkUri.orEmpty()))
+        put(JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist).put("duration", it.durationMs).put("uri", it.mediaUri).put("art", it.artworkUri.orEmpty()).put("date", it.dateAdded))
     } }
     private fun JSONArray.songs() = (0 until length()).mapNotNull { index ->
         runCatching { val row = getJSONObject(index); val uri = row.getString("uri"); require(uri.startsWith("yangyoutube://"));
             Song(row.getString("id"), row.getString("title"), row.getString("artist"), "YouTube", row.optLong("duration"), uri,
-                row.optString("art").takeIf { it.startsWith("https://") }, format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0)
+                row.optString("art").takeIf { it.startsWith("https://") }, format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0, dateAdded = row.optLong("date"))
         }.getOrNull()
     }
 }

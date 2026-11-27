@@ -17,6 +17,7 @@ import com.yang.player.model.PlayerState
 import com.yang.player.model.Song
 import com.yang.player.data.ListeningHistoryStore
 import com.yang.player.online.OnlinePlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +46,10 @@ class MusicPlayerController(private val context: Context) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var pendingPlayback: (() -> Unit)? = null
+    private var upcomingLoader: (suspend () -> List<Song>)? = null
+    private var upcomingJob: Job? = null
+    private var videoSpeedOwner: String? = null
+    internal val usesRecommendedQueue: Boolean get() = upcomingLoader != null
     private var videoHoldToken: Any? = null
 
     private val savedPlayback = PlaybackSessionStore(context).load()
@@ -143,16 +148,25 @@ class MusicPlayerController(private val context: Context) {
                 val song = PlaybackSessionStore.song(item) ?: continue
                 val updated = completion.apply(song)
                 if (updated != song) controller.replaceMediaItem(index,
-                    item.buildUpon().setMediaMetadata(PlaybackSessionStore.item(updated).mediaMetadata).build())
+                    item.buildUpon().setMediaMetadata(PlaybackSessionStore.item(updated, PlaybackSessionStore.isAutomatic(item)).mediaMetadata).build())
             }
         }
     }
 
-    fun playSong(sourceSong: Song, sourceQueue: List<Song> = listOf(sourceSong), startPositionMs: Long = 0L, queueIndex: Int? = null) {
+    fun playSong(
+        sourceSong: Song,
+        sourceQueue: List<Song> = listOf(sourceSong),
+        startPositionMs: Long = 0L,
+        queueIndex: Int? = null,
+        loadUpcoming: (suspend () -> List<Song>)? = null,
+        automaticIndices: Set<Int> = emptySet()
+    ) {
+        upcomingJob?.cancel()
+        upcomingLoader = loadUpcoming
         val song = completion.apply(sourceSong)
         val queue = sourceQueue.map(completion::apply)
         if (mediaController == null) {
-            pendingPlayback = { playSong(song, queue, startPositionMs, queueIndex) }
+            pendingPlayback = { playSong(song, queue, startPositionMs, queueIndex, loadUpcoming, automaticIndices) }
             return
         }
         beginListeningSession(song, force = true)
@@ -182,13 +196,80 @@ class MusicPlayerController(private val context: Context) {
             controller.stop()
             controller.clearMediaItems()
 
-            val mediaItems = queue.map(PlaybackSessionStore::item)
+            val mediaItems = queue.mapIndexed { mediaIndex, queued ->
+                PlaybackSessionStore.item(queued, mediaIndex in automaticIndices)
+            }
 
 
             controller.setMediaItems(mediaItems, index, start)
             controller.prepare()
             controller.play()
             queue.getOrNull(index + 1)?.takeIf { it.isOnline }?.let { OnlinePlayback.prefetch(context, it.mediaUri) }
+            if (loadUpcoming != null && queue.size == 1) requestAutomaticUpcoming(song, loadUpcoming = loadUpcoming)
+        }
+    }
+
+    internal fun requestAutomaticUpcoming(song: Song, loadUpcoming: suspend () -> List<Song>) {
+        val controller = mediaController ?: return
+        if (upcomingJob?.isActive == true) return
+        upcomingJob = scope.launch {
+            val upcoming = try {
+                loadUpcoming()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("YangPlayer", "Could not load upcoming tracks", error)
+                return@launch
+            }
+            if (mediaController !== controller || controller.currentMediaItem?.mediaId != song.id) return@launch
+            val queuedIds = (0 until controller.mediaItemCount).mapTo(mutableSetOf()) { controller.getMediaItemAt(it).mediaId }
+            val additions = upcoming.filter { queuedIds.add(it.id) }
+            if (additions.isEmpty()) return@launch
+            val atEnd = controller.playbackState == Player.STATE_ENDED && controller.playWhenReady
+            val firstNewIndex = controller.mediaItemCount
+            val needsPrefetch = !controller.hasNextMediaItem()
+            _playerState.update { it.copy(queue = it.queue + additions) }
+            controller.addMediaItems(additions.map { PlaybackSessionStore.item(it, true) })
+            if (needsPrefetch) OnlinePlayback.prefetch(context, additions.first().mediaUri)
+            if (atEnd && firstNewIndex in 0 until controller.mediaItemCount) {
+                controller.seekToDefaultPosition(firstNewIndex)
+                controller.play()
+            }
+        }
+    }
+
+    internal fun clearAutomaticUpcoming(cancelLoad: Boolean = false, remove: (Song) -> Boolean = { true }) {
+        if (cancelLoad) upcomingJob?.cancel()
+        val controller = mediaController ?: return
+        for (index in controller.mediaItemCount - 1 downTo 0) {
+            if (index == controller.currentMediaItemIndex || (index < controller.currentMediaItemIndex && !controller.shuffleModeEnabled)) continue
+            val item = controller.getMediaItemAt(index)
+            if (PlaybackSessionStore.isAutomatic(item) && PlaybackSessionStore.song(item)?.let(remove) == true) {
+                controller.removeMediaItem(index)
+            }
+        }
+        synchronize(controller)
+    }
+
+    fun retryPlayback() {
+        val state = playerState.value
+        val song = state.currentSong ?: return
+        val automatic = mediaController?.let { player ->
+            (0 until player.mediaItemCount).filterTo(mutableSetOf()) { PlaybackSessionStore.isAutomatic(player.getMediaItemAt(it)) }
+        }.orEmpty()
+        playSong(song, state.queue, playbackPositionMs.value, state.currentIndex, upcomingLoader, automatic)
+    }
+
+    internal fun setVideoSpeed(speed: Float) {
+        val controller = mediaController ?: return
+        val song = playerState.value.currentSong?.takeIf(Song::isOnline) ?: return
+        if (controller.currentMediaItem?.mediaId != song.id) return
+        if (controller.playbackParameters.speed == speed) return
+        val position = controller.currentPosition
+        videoSpeedOwner = song.id.takeIf { speed != 1f }
+        controller.setPlaybackSpeed(speed)
+        if (controller.playbackState != Player.STATE_IDLE && controller.playbackState != Player.STATE_ENDED) {
+            controller.seekTo(position)
         }
     }
 
@@ -444,6 +525,10 @@ class MusicPlayerController(private val context: Context) {
         // Do not restart the queue when playback reaches STATE_ENDED.
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             videoHoldToken = null
+            if (mediaItem != null && videoSpeedOwner?.let { it != mediaItem.mediaId } == true) {
+                videoSpeedOwner = null
+                mediaController?.setPlaybackSpeed(1f)
+            }
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
                 (mediaController?.currentMediaItemIndex != _playerState.value.currentIndex && mediaItem?.mediaId == sessionSong?.id)) {
                 flushListeningHistory()

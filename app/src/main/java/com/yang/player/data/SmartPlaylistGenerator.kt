@@ -433,3 +433,4 @@ object SmartPlaylistGenerator {
         return playlists
     }
 }
+

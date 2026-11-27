@@ -48,6 +48,36 @@ class DownloadedMetadataTest {
         assertTrue(matchesDownloadedTrack(source, match))
     }
 
+    @Test fun matchesMusicVideosWithLongerIntroAndPipeNoise() {
+        val video = song.copy(
+            title = "Bad Bunny - Tití Me Preguntó (Video Oficial) | Un Verano Sin Ti",
+            artist = "Bad Bunny Official • 1 B de visualizaciones",
+            durationMs = 258_000
+        )
+        val candidate = MetadataMatch("bb-1", "Tití Me Preguntó", "Bad Bunny", "Un Verano Sin Ti", 243_716)
+        assertTrue(matchesDownloadedTrack(video, candidate))
+    }
+
+    @Test fun matchesVevoChannelAndFeaturingDifference() {
+        val video = song.copy(
+            title = "Blinding Lights (Official Visualizer) [4K]",
+            artist = "TheWeekndVEVO",
+            durationMs = 203_000
+        )
+        val candidate = MetadataMatch("wk-1", "Blinding Lights", "The Weeknd", "After Hours", 200_040)
+        assertTrue(matchesDownloadedTrack(video, candidate))
+    }
+
+    @Test fun buildsFallbackQueriesFromArtistTitleFormat() {
+        val video = song.copy(
+            title = "Coldplay - Viva La Vida (Official Video)",
+            artist = "Warner Music"
+        )
+        val queries = buildDownloadMetadataQueries(video)
+        assertTrue(queries.first().equals("Viva La Vida Coldplay", ignoreCase = true))
+        assertTrue(queries.any { it.equals("Viva La Vida", ignoreCase = true) })
+    }
+
     @Test fun byteRangesCoverEveryByteExactlyOnce() {
         assertEquals(listOf(0L..2L, 3L..5L, 6L..9L), audioDownloadRanges(10))
     }

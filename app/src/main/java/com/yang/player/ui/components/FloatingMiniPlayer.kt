@@ -39,8 +39,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithContent
@@ -53,7 +51,6 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -86,7 +83,9 @@ fun FloatingMiniPlayer(
     backdropOrigin: Offset = Offset.Zero,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
-    outerPadding: Boolean = true
+    outerPadding: Boolean = true,
+    glassTint: Color = MiniPlayerGlass,
+    borderTint: Color = MiniPlayerBorder
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -112,8 +111,6 @@ fun FloatingMiniPlayer(
         }
     }
 
-    // Mini-player matching reference design:
-    // 24dp smooth corners, ambient artwork glow, bare vector play/skip buttons (no circle)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -125,18 +122,13 @@ fun FloatingMiniPlayer(
                 ambientColor = Color(0xAA000000)
             )
             .clip(RoundedCornerShape(24.dp))
-            .background(if (backdropLayer == null) MiniPlayerGlass else Color.Transparent)
-            .border(1.dp, MiniPlayerBorder, RoundedCornerShape(24.dp))
+            .border(1.dp, borderTint, RoundedCornerShape(24.dp))
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onMiniPlayerClick()
             }
     ) {
-        if (backdropLayer != null) {
-            // Only this sampled background layer receives the native render
-            // effect; cover art, typography and controls remain sharp.
-            BackdropGlass(backdropLayer, backdropOrigin, Modifier.matchParentSize())
-        }
+        BackdropGlass(backdropLayer, backdropOrigin, glassTint, Modifier.matchParentSize())
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -144,52 +136,26 @@ fun FloatingMiniPlayer(
                     .padding(horizontal = contentHorizontal, vertical = contentVertical),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Artwork with ambient glow matching reference
                 Box(
-                    modifier = Modifier.size(artworkSize),
+                    modifier = Modifier
+                        .size(artworkSize)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(SurfaceCard),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Soft diffused ambient glow behind the artwork
-                    key(currentSong?.id) {
-                        if (imageRequest != null) {
-                            AsyncImage(
-                                model = imageRequest,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .blur(14.dp)
-                                    .alpha(0.65f)
-                                    .clip(RoundedCornerShape(14.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                        }
-                    }
-
-                    // Sharp foreground cover art
-                    Box(
-                        modifier = Modifier
-                            .size(artworkSize)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(SurfaceCard),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = if (currentSong != null) Color.White.copy(alpha = 0.2f) else LocalArtworkAccent.current.copy(alpha = 0.5f),
-                            modifier = Modifier.size(22.dp)
+                    Icon(
+                        imageVector = Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = if (currentSong != null) Color.White.copy(alpha = 0.2f) else LocalArtworkAccent.current.copy(alpha = 0.5f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (imageRequest != null) {
+                        AsyncImage(
+                            model = imageRequest,
+                            contentDescription = currentSong?.title,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
                         )
-
-                        key(currentSong?.id) {
-                            if (imageRequest != null) {
-                                AsyncImage(
-                                    model = imageRequest,
-                                    contentDescription = currentSong?.title,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            }
-                        }
                     }
                 }
 

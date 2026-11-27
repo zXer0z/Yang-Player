@@ -32,7 +32,8 @@ fun PlaylistPickerSheet(
 ) {
     val context=LocalContext.current;val store=remember { PlaylistStore.get(context) };val lists by store.playlists.collectAsState()
     val accent=LocalArtworkAccent.current;var name by rememberSaveable { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=lerp(BackgroundDark,accent,.08f)) {
+    val sheetColor = if (songs.any(Song::isOnline)) com.yang.player.ui.theme.LocalOverlaySurface.current else lerp(BackgroundDark, accent, .08f)
+    ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=sheetColor) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal=22.dp).padding(bottom=28.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Text(if(songs.isEmpty()) "Crear playlist" else "Añadir a playlist",color=Color.White,fontSize=22.sp)
             OutlinedTextField(value=name,onValueChange={name=it.take(80)},singleLine=true,label={Text("Nombre de la nueva playlist")},modifier=Modifier.fillMaxWidth(),colors=OutlinedTextFieldDefaults.colors(focusedBorderColor=accent,focusedLabelColor=accent,cursorColor=accent,focusedTextColor=Color.White,unfocusedTextColor=Color.White))

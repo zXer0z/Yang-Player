@@ -77,7 +77,7 @@ final class OnlineAudio {
             String key=Uri.parse(stream.getUrl()).getQueryParameter("v");if(key==null||!key.matches("[A-Za-z0-9_-]{11}"))continue;
             result.add(new OnlineTrack(Uri.parse("yangyoutube://watch/"+key),stream.getName(),stream.getUploaderName(),"YouTube",key,stream.getDuration()*1000L));if(!stream.getThumbnails().isEmpty())images.put(key,stream.getThumbnails().get(0).getUrl());if(result.size()==20)break;
         }
-        if(result.isEmpty()&&seed.artist!=null&&!seed.artist.isEmpty())result.addAll(search(seed.artist+" music"));return result;
+        return result;
     }
     static SearchPage searchPage(String query)throws Exception{
         init();List<OnlineTrack> songs=new ArrayList<>();StreamingService service=NewPipe.getService(0);
@@ -133,3 +133,4 @@ final class OnlineAudio {
         }
     }
 }
+

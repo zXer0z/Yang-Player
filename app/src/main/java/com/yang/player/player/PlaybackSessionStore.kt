@@ -12,7 +12,10 @@ import com.yang.player.model.Song
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class SavedPlayback(val songs: List<Song>, val index: Int, val positionMs: Long, val repeat: Int, val shuffle: Boolean)
+internal data class SavedPlayback(
+    val songs: List<Song>, val index: Int, val positionMs: Long, val repeat: Int, val shuffle: Boolean,
+    val automaticIndices: Set<Int>
+)
 
 /** The service owns the checkpoint. Restoring it never starts playback. */
 @UnstableApi
@@ -30,7 +33,8 @@ internal class PlaybackSessionStore(context: Context) {
                 dateAdded = j.optLong("dateAdded"), genre = j.optString("genre"), trackNumber = j.optInt("track"), discNumber = j.optInt("disc", 1))
         }
         if (songs.isEmpty()) null else SavedPlayback(songs, prefs.getInt("index", 0).coerceIn(songs.indices),
-            prefs.getLong("position", 0).coerceAtLeast(0), prefs.getInt("repeat", Player.REPEAT_MODE_OFF), prefs.getBoolean("shuffle", false))
+            prefs.getLong("position", 0).coerceAtLeast(0), prefs.getInt("repeat", Player.REPEAT_MODE_OFF), prefs.getBoolean("shuffle", false),
+            songs.indices.filterTo(mutableSetOf()) { array.getJSONObject(it).optBoolean("automatic") })
     }.getOrNull()
 
     fun removeSongFile(deleted: Song) {
@@ -53,11 +57,13 @@ internal class PlaybackSessionStore(context: Context) {
         if (player.mediaItemCount == 0) { prefs.edit().clear().apply(); return }
         val array = JSONArray()
         for (i in 0 until player.mediaItemCount) {
-            val song = song(player.getMediaItemAt(i), duration = if(i == player.currentMediaItemIndex) player.duration else 0) ?: return
+            val item = player.getMediaItemAt(i)
+            val song = song(item, duration = if(i == player.currentMediaItemIndex) player.duration else 0) ?: return
             array.put(JSONObject().put("id", song.id).put("title", song.title).put("artist", song.artist).put("album", song.album)
                 .put("duration", song.durationMs).put("uri", song.mediaUri).put("art", song.artworkUri.orEmpty()).put("path", song.dataPath)
                 .put("format", song.format.name).put("rate", song.sampleRateHz).put("bits", song.bitDepth).put("hires", song.isHiRes).put("albumArtist", song.albumArtist)
-                .put("dateAdded", song.dateAdded).put("genre", song.genre).put("track", song.trackNumber).put("disc", song.discNumber))
+                .put("dateAdded", song.dateAdded).put("genre", song.genre).put("track", song.trackNumber).put("disc", song.discNumber)
+                .put("automatic", isAutomatic(item)))
         }
         val edit = prefs.edit()
         val json = array.toString()
@@ -73,7 +79,11 @@ internal class PlaybackSessionStore(context: Context) {
     }
 
     companion object {
-        fun item(song: Song): MediaItem {
+        fun isAutomatic(item: MediaItem): Boolean = item.mediaMetadata.extras?.getBoolean("yangAutomatic") == true
+
+        fun item(song: Song): MediaItem = item(song, false)
+
+        fun item(song: Song, automatic: Boolean): MediaItem {
             val uri = Uri.parse(song.mediaUri)
             val extras = Bundle().apply {
                 putString("sourceId", song.id); putString("sourceTitle", song.title); putString("sourceCodec", song.format.displayName)
@@ -81,6 +91,7 @@ internal class PlaybackSessionStore(context: Context) {
                 putString("yangUri", song.mediaUri); putString("yangPath", song.dataPath); putString("yangFormat", song.format.name)
                 putLong("yangDuration", song.durationMs); putBoolean("yangHiRes", song.isHiRes)
                 putLong("yangDateAdded", song.dateAdded)
+                if (automatic) putBoolean("yangAutomatic", true)
             }
             return MediaItem.Builder().setMediaId(song.id).setUri(uri)
                 .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())

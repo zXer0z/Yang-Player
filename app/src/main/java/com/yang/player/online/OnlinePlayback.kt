@@ -11,6 +11,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -52,9 +53,19 @@ object OnlinePlayback {
                 StandaloneDatabaseProvider(app)
             ).also { videoCache = it }
         }
-        val http = DefaultHttpDataSource.Factory().setUserAgent(OnlineAudio.UA)
-            .setConnectTimeoutMs(12_000).setReadTimeoutMs(20_000)
-        return CacheDataSource.Factory().setCache(storage).setUpstreamDataSourceFactory(http)
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(OnlineAudio.UA)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(15_000)
+        // 2 MB ranged fragments let SimpleCache fetch chunked HTTP ranges, avoiding YouTube CDN single-stream throttling.
+        val sinkFactory = CacheDataSink.Factory()
+            .setCache(storage)
+            .setFragmentSize(2L * 1024 * 1024)
+        return CacheDataSource.Factory()
+            .setCache(storage)
+            .setUpstreamDataSourceFactory(http)
+            .setCacheWriteDataSinkFactory(sinkFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 

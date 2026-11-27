@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -86,7 +87,9 @@ fun SongOptionsMenuModal(
     onCreateCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     onAddToCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     artworkPalette: ArtworkPalette? = null,
-    playbackControls: (@Composable () -> Unit)? = null
+    playbackControls: (@Composable () -> Unit)? = null,
+    watchLater: Boolean = false,
+    onWatchLater: ((Song) -> Unit)? = null
 ) {
     if (song == null) return
     val deleteSong = onDeleteSong ?: LocalSongDeletion.current
@@ -258,6 +261,13 @@ fun SongOptionsMenuModal(
                         label = "Añadir a playlist...",
                         onClick = { playlistPicker = true }
                     )
+                    if (song.isOnline && onWatchLater != null) {
+                        OptionItem(
+                            icon = Icons.Default.BookmarkBorder,
+                            label = if (watchLater) "Quitar de Ver más tarde" else "Ver más tarde",
+                            onClick = { onWatchLater(song); onDismiss() }
+                        )
+                    }
 
                     // 4. Añadir a favoritos / Eliminar de favoritos
                     OptionItem(
@@ -377,3 +387,4 @@ private fun shareAudioTrack(context: Context, song: Song) {
         context.startActivity(Intent.createChooser(shareIntent, "Compartir «${song.title}»"))
     } catch (_: Exception) {}
 }
+

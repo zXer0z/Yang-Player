@@ -1,6 +1,5 @@
 package com.yang.player.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -52,17 +51,15 @@ fun BottomNavBar(
     modifier: Modifier = Modifier,
     showDownloads: Boolean = false,
     backdropLayer: GraphicsLayer? = null,
-    backdropOrigin: Offset = Offset.Zero
+    backdropOrigin: Offset = Offset.Zero,
+    glassTint: Color = MiniPlayerGlass
 ) {
     val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(if (backdropLayer == null) MiniPlayerGlass else Color.Transparent)
     ) {
-        if (backdropLayer != null) {
-            BackdropGlass(backdropLayer, backdropOrigin, Modifier.matchParentSize())
-        }
+        BackdropGlass(backdropLayer, backdropOrigin, glassTint, Modifier.matchParentSize())
 
         Row(
             modifier = Modifier

@@ -36,12 +36,18 @@ class LyricsRepository(context: Context) {
         languagePreferences.edit().putString(song.id, language.name).apply()
     }
 
+    private fun pathKey(song: Song): String? =
+        song.dataPath.trim().takeIf { it.isNotBlank() }?.let { "path:$it" }
+
+    private fun savedLyricsUri(song: Song): String? =
+        preferences.getString(song.id, null) ?: pathKey(song)?.let { preferences.getString(it, null) }
+
     suspend fun load(song: Song): LyricsDocument? {
         val key = "${song.id}:${song.mediaUri}"
         synchronized(cache) { cache.get(key) }?.let { return it }
         val candidates = mutableListOf<LyricsDocument>()
         withContext(Dispatchers.IO) {
-            preferences.getString(song.id, null)?.let { uri ->
+            savedLyricsUri(song)?.let { uri ->
                 safely { context.contentResolver.openInputStream(Uri.parse(uri))?.use { parseStream(it, song.durationMs) } }
                     ?.let(candidates::add)
             }
@@ -57,7 +63,7 @@ class LyricsRepository(context: Context) {
             }
         }
         // An explicitly selected file takes precedence over embedded tags.
-        if (preferences.contains(song.id) && candidates.isNotEmpty()) return selectLyrics(candidates)?.also {
+        if (hasCustomLyrics(song) && candidates.isNotEmpty()) return selectLyrics(candidates)?.also {
             synchronized(cache) { cache.put(key, it) }
         }
         if (song.mediaUri.startsWith(com.yang.player.data.ServerLibrary.SCHEME)) {
@@ -113,17 +119,21 @@ class LyricsRepository(context: Context) {
     suspend fun importFile(song: Song, uri: Uri): LyricsDocument = withContext(Dispatchers.IO) {
         val document = context.contentResolver.openInputStream(uri)?.use { parseStream(it, song.durationMs) }
             ?: throw IllegalArgumentException("El archivo no contiene letras legibles")
-        preferences.edit().putString(song.id, uri.toString()).apply()
+        val editor = preferences.edit().putString(song.id, uri.toString())
+        pathKey(song)?.let { editor.putString(it, uri.toString()) }
+        editor.apply()
         synchronized(cache) { cache.put("${song.id}:${song.mediaUri}", document) }
         document
     }
 
     fun hasCustomLyrics(song: Song): Boolean {
-        return preferences.contains(song.id)
+        return preferences.contains(song.id) || pathKey(song)?.let(preferences::contains) == true
     }
 
     suspend fun removeLyrics(song: Song): Unit = withContext(Dispatchers.IO) {
-        preferences.edit().remove(song.id).apply()
+        val editor = preferences.edit().remove(song.id)
+        pathKey(song)?.let(editor::remove)
+        editor.apply()
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(song.mediaUri.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         val file = File(context.filesDir, "online_lyrics/$hash.lrc")
@@ -132,7 +142,7 @@ class LyricsRepository(context: Context) {
     }
 
     suspend fun loadRawText(song: Song): String? = withContext(Dispatchers.IO) {
-        preferences.getString(song.id, null)?.let { uriStr ->
+        savedLyricsUri(song)?.let { uriStr ->
             safely { context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { it.readBytes().toString(Charsets.UTF_8) } }
         }
     }
@@ -147,7 +157,9 @@ class LyricsRepository(context: Context) {
         val file = File(context.filesDir, "online_lyrics/$hash.lrc")
         file.parentFile!!.mkdirs()
         com.yang.player.data.OnlineMetadata.writeAtomic(file, text.toByteArray(Charsets.UTF_8))
-        require(preferences.edit().putString(song.id, Uri.fromFile(file).toString()).commit()) { "No se pudo guardar la letra." }
+        val editor = preferences.edit().putString(song.id, Uri.fromFile(file).toString())
+        pathKey(song)?.let { editor.putString(it, Uri.fromFile(file).toString()) }
+        require(editor.commit()) { "No se pudo guardar la letra." }
         synchronized(cache) { cache.put("${song.id}:${song.mediaUri}", document) }
         document
     }

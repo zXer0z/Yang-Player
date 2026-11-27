@@ -27,8 +27,8 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 class ArtistImageRepository private constructor(private val context: Context) {
-    private val photosDir = File(context.cacheDir, "artist_photos").apply { mkdirs() }
-    private val prefs = context.getSharedPreferences("artist_photo_cache_v1", Context.MODE_PRIVATE)
+    private val photosDir = File(context.cacheDir, "artist_photos_v2").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("artist_photo_cache_v2", Context.MODE_PRIVATE)
     private val memCache = ConcurrentHashMap<String, String>()
     private val _artistPhotos = MutableStateFlow<Map<String, String>>(emptyMap())
     val artistPhotos: StateFlow<Map<String, String>> = _artistPhotos.asStateFlow()
@@ -124,6 +124,25 @@ class ArtistImageRepository private constructor(private val context: Context) {
         }
     }
 
+    private fun foldAccents(value: String): String =
+        java.text.Normalizer.normalize(LibraryGrouping.normalized(value), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+
+    private fun isCloseArtistMatch(target: String, candidate: String): Boolean {
+        if (target.isEmpty() || candidate.isEmpty()) return false
+        if (target == candidate) return true
+        val foldedTarget = foldAccents(target)
+        val foldedCandidate = foldAccents(candidate)
+        if (foldedTarget == foldedCandidate) return true
+        // Allow whole-word containment only for multi-character names (e.g. "DJ Snake" vs "DJ Snake Official")
+        if (foldedTarget.length >= 4 && foldedCandidate.length >= 4) {
+            val targetWords = foldedTarget.split(' ').filter { it.isNotBlank() }
+            val candWords = foldedCandidate.split(' ').filter { it.isNotBlank() }
+            if (targetWords == candWords) return true
+        }
+        return false
+    }
+
     private fun searchDeezer(query: String): String? {
         return try {
             val encoded = URLEncoder.encode(query, "UTF-8")
@@ -144,7 +163,7 @@ class ArtistImageRepository private constructor(private val context: Context) {
 
                 val targetNorm = LibraryGrouping.normalized(query)
 
-                // 1. Exact match with valid picture
+                // 1. Exact normalized match with valid picture
                 for (i in 0 until data.length()) {
                     val item = data.optJSONObject(i) ?: continue
                     val itemName = item.optString("name")
@@ -154,22 +173,14 @@ class ArtistImageRepository private constructor(private val context: Context) {
                     }
                 }
 
-                // 2. Similar name match
-                for (i in 0 until minOf(data.length(), 6)) {
+                // 2. Accent-folded exact match (never blindly fall back to a different artist like "Alessa" -> "Alesso")
+                for (i in 0 until minOf(data.length(), 8)) {
                     val item = data.optJSONObject(i) ?: continue
                     val itemName = item.optString("name")
-                    val itemNorm = LibraryGrouping.normalized(itemName)
-                    if (itemNorm.contains(targetNorm) || targetNorm.contains(itemNorm)) {
+                    if (isCloseArtistMatch(targetNorm, LibraryGrouping.normalized(itemName))) {
                         val pic = extractDeezerPic(item)
                         if (pic != null) return pic
                     }
-                }
-
-                // 3. Fallback to first item with a valid picture
-                for (i in 0 until minOf(data.length(), 3)) {
-                    val item = data.optJSONObject(i) ?: continue
-                    val pic = extractDeezerPic(item)
-                    if (pic != null) return pic
                 }
                 null
             } finally {
@@ -297,3 +308,4 @@ fun rememberArtistPhoto(artistName: String?): String? {
 
     return localPhoto ?: photosMap[normName]
 }
+

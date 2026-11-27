@@ -85,12 +85,42 @@ internal class YouTubeDownloads private constructor(private val context: Context
         return (recorded + legacy).distinctBy { it.uri }
     }
 
-    private fun record(item: DownloadedMedia) {
-        val updated = (listOf(item) + _history.value).distinctBy { it.uri }
+    private fun writeHistory(updated: List<DownloadedMedia>) {
         val entries = JSONArray()
         updated.forEach { entries.put(JSONObject().put("uri", it.uri.toString()).put("title", it.title).put("mime", it.mimeType)) }
         prefs.edit().putString("history", entries.toString()).apply()
         _history.value = updated
+    }
+
+    @Synchronized
+    private fun record(item: DownloadedMedia) {
+        writeHistory((listOf(item) + _history.value).distinctBy { it.uri })
+        if (item.mimeType.startsWith("audio/")) {
+            val files = audioDocuments.value + item.uri.toString()
+            prefs.edit().putStringSet("audio_files", files).apply()
+            _audioDocuments.value = files
+        }
+    }
+
+    suspend fun openDownloadedAudio(item: DownloadedMedia): Song = withContext(Dispatchers.IO) {
+        OnlineMetadata.get(context).apply(DocumentAudioLibrary(context).openDownload(item.uri))
+    }
+
+    @Synchronized
+    fun refreshDownloadTitle(uri: Uri, title: String) {
+        if (title.isNotBlank()) writeHistory(_history.value.map { if (it.uri == uri) it.copy(title = title) else it })
+    }
+
+    suspend fun delete(item: DownloadedMedia): Song? = withContext(Dispatchers.IO) {
+        val song = if (item.mimeType.startsWith("audio/")) optional { openDownloadedAudio(item) } else null
+        if (!DocumentsContract.deleteDocument(resolver, item.uri)) throw IOException("El proveedor no pudo eliminar el archivo.")
+        synchronized(this@YouTubeDownloads) {
+            writeHistory(_history.value.filterNot { it.uri == item.uri })
+            val files = audioDocuments.value - item.uri.toString()
+            prefs.edit().putStringSet("audio_files", files).apply()
+            _audioDocuments.value = files
+        }
+        song
     }
 
     fun chooseFolder(uri: Uri) {
@@ -193,20 +223,25 @@ internal class YouTubeDownloads private constructor(private val context: Context
                 }
             } ?: throw IOException("No se pudo escribir en la carpeta.")
             saved = true
-            record(DownloadedMedia(document, song.title, option.mimeType))
+            var item = DownloadedMedia(document, song.title, option.mimeType)
             if (option.kind == DownloadKind.AUDIO) {
                 try {
                     if (complete) {
                         update(song, "Completando metadatos y letras…")
-                        val enriched = optional { completeMetadata(song, document) } == true
-                        return if (enriched) "Descarga lista · datos guardados en Yang" else "Descarga lista · sin coincidencias de metadatos"
+                        val result = optional { completeMetadata(song, document) }
+                        if (result != null && result.displayTitle.isNotBlank()) {
+                            item = item.copy(title = result.displayTitle)
+                        }
+                        return when {
+                            result?.catalogMatched == true -> "Descarga lista · datos guardados en Yang"
+                            result?.basicSaved == true -> "Descarga lista · datos básicos de YouTube guardados"
+                            else -> "Descarga lista · sin coincidencias de metadatos"
+                        }
                     }
                 } finally {
-                    val files = audioDocuments.value + document.toString()
-                    prefs.edit().putStringSet("audio_files", files).apply()
-                    _audioDocuments.value = files
+                    record(item)
                 }
-            }
+            } else record(item)
             return "Descarga lista"
         } finally {
             if (!saved) document?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
@@ -327,26 +362,79 @@ internal class YouTubeDownloads private constructor(private val context: Context
         throw IOException("Falta una pista para completar el video.")
     }
 
-    private suspend fun completeMetadata(source: Song, document: Uri): Boolean = coroutineScope {
+    private data class CompletionOutcome(
+        val catalogMatched: Boolean,
+        val basicSaved: Boolean,
+        val displayTitle: String
+    )
+
+    private suspend fun completeMetadata(source: Song, document: Uri): CompletionOutcome = coroutineScope {
         val catalog = OnlineMetadata.get(context)
-        val local = DocumentAudioLibrary(context).open(document)
+        val local = DocumentAudioLibrary(context).openDownload(document)
         val identity = source.copy(durationMs = local.durationMs)
-        val artist = cleanDownloadArtist(source.artist)
-        val title = cleanDownloadTitle(source.title)
-        val titleKey = normalized(title)
-        val artistKey = normalized(artist)
-        val query = if (titleKey.startsWith("$artistKey ") || titleKey.endsWith(" $artistKey")) title else "$title $artist".trim()
-        val apple = async { optional { catalog.search(query, CompletionKind.METADATA, identity).firstOrNull { matchesDownloadedTrack(identity, it) } } }
-        val lyrics = async { optional { catalog.search(query, CompletionKind.LYRICS, identity).firstOrNull { matchesDownloadedTrack(identity, it) } } }
-        val tags = apple.await()
-        val lyric = lyrics.await()
-        val tagsSaved = tags?.let {
-            val saved = optional { catalog.saveCustomTags(local, it.title, it.artist, it.album) } != null
-            if (it.artwork.isNotBlank()) optional { catalog.save(local, it, CompletionKind.ARTWORK) }
+        val queries = buildDownloadMetadataQueries(identity)
+
+        var tags: MetadataMatch? = null
+        for (query in queries) {
+            val candidates = optional { catalog.search(query, CompletionKind.METADATA, identity) }.orEmpty()
+            tags = pickBestDownloadedMatch(identity, candidates)
+            if (tags != null) break
+        }
+
+        val lyricQueries = buildList {
+            if (tags != null) add("${tags.title} ${tags.artist}".trim())
+            addAll(queries)
+        }.distinct()
+        var lyric: MetadataMatch? = null
+        for (query in lyricQueries) {
+            val candidates = optional { catalog.search(query, CompletionKind.LYRICS, identity) }.orEmpty()
+            val targetSong = if (tags != null) identity.copy(title = tags.title, artist = tags.artist) else identity
+            lyric = pickBestDownloadedMatch(targetSong, candidates)
+            if (lyric != null) break
+        }
+
+        val tagsSaved = if (tags != null) {
+            val saved = optional {
+                catalog.saveCustomTags(
+                    song = local,
+                    title = tags.title,
+                    artist = tags.artist,
+                    album = tags.album,
+                    artworkUriOrUrl = tags.artwork.takeIf { it.isNotBlank() }
+                )
+            } != null
             saved
-        } == true
+        } else false
+
         val lyricsSaved = lyric?.let { optional { catalog.saveLyrics(local, it.lyrics) } != null } == true
-        tagsSaved || lyricsSaved
+
+        if (tagsSaved || lyricsSaved) {
+            return@coroutineScope CompletionOutcome(
+                catalogMatched = true,
+                basicSaved = false,
+                displayTitle = tags?.title?.takeIf { it.isNotBlank() } ?: cleanDownloadTitle(source.title)
+            )
+        }
+
+        // Fallback: save cleaned YouTube title, artist, and thumbnail so the track still looks clean in Yang.
+        val parsed = parseDownloadTrackInfo(source.title, source.artist)
+        val fallbackTitle = parsed.title.ifBlank { cleanDownloadTitle(source.title) }
+        val fallbackArtist = parsed.artist.ifBlank { cleanDownloadArtist(source.artist) }
+        val fallbackArt = source.artworkUri?.takeIf { it.startsWith("https://") }
+        val basicSaved = optional {
+            catalog.saveCustomTags(
+                song = local,
+                title = fallbackTitle,
+                artist = fallbackArtist,
+                album = "",
+                artworkUriOrUrl = fallbackArt
+            )
+        } != null
+        CompletionOutcome(
+            catalogMatched = false,
+            basicSaved = basicSaved,
+            displayTitle = fallbackTitle
+        )
     }
 
     private suspend fun <T> optional(block: suspend () -> T): T? = try {
@@ -404,32 +492,169 @@ internal class YouTubeDownloads private constructor(private val context: Context
 
 private val downloadSymbols = Regex("[\\p{So}\\p{Sk}\\x{FE0F}\\x{200D}\\x{20E3}]+")
 private val titleNoise = Regex(
-    """(?i)(?:\s*[\[({]\s*|(?:\s*[-–—|·•]+\s*|\s+)|^)(?:video\s+musical\s+oficial|video\s+oficial|audio\s+oficial|letra\s+oficial|official\s+music\s+video|official\s+lyric\s+video|official\s+video|official\s+audio|lyric\s+video|video\s+con\s+letra|con\s+letra|lyrics?|letra)\s*[\])}]?\s*$"""
+    """(?i)(?:\s*[\[({]\s*|(?:\s*[-–—|·•]+\s*|\s+)|^)(?:official\s+music\s+video|official\s+lyric\s+video|official\s+visualizer|official\s+video|official\s+audio|music\s+video|lyric\s+video|visualizer|video\s+musical\s+oficial|video\s+oficial|audio\s+oficial|letra\s+oficial|video\s+con\s+letra|con\s+letra|lyrics?|letra|audio|video|4k\s*remaster(?:ed)?|hd\s*remaster(?:ed)?|4k|hd|hq|explicit|clean|prod\.?\s+by\s+[^\[\]()|]+)\s*[\])}]?\s*$"""
 )
+private val trailingPipeNoise = Regex("""\s*\|\s*[^|]+$""")
+private val featuringBracket = Regex("""(?i)\s*[\[({]\s*(?:feat\.?|ft\.?|featuring|with|con)\s+[^\[\](){}]+[\])}]""")
+private val featuringInline = Regex("""(?i)\s+(?:feat\.?|ft\.?|featuring)\s+.+$""")
+private val videoHintRegex = Regex("""(?i)\b(?:video|mv|clip|visual(?:izer)?|oficial|official|live|en\s+vivo|session|sesión)\b""")
+private val channelNoiseSuffix = Regex("""(?i)(?:\s*[-–—]\s*topic|\s+official(?:\s+channel)?|\s+music|\s+tv|\s*vevo)$""")
+private val artistSplitRegex = Regex("""(?i)\s*(?:,|&|\bx\b|\bvs\.?\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\band\b|\by\b|\bcon\b|\bwith\b|/|\+)\s*""")
+
+internal data class ParsedDownloadTrack(val title: String, val artist: String)
 
 internal fun cleanDownloadTitle(value: String): String {
     var title = value.replace(downloadSymbols, " ").replace(Regex("\\s+"), " ").trim()
     while (true) {
-        val cleaned = title.replace(titleNoise, "").trim(' ', '-', '–', '—', '|', '·', '•')
+        val cleaned = title
+            .replace(titleNoise, "")
+            .replace(trailingPipeNoise, "")
+            .trim(' ', '-', '–', '—', '|', '·', '•')
         if (cleaned == title) return title.ifBlank { value.trim() }
         title = cleaned
     }
 }
 
 internal fun cleanDownloadArtist(value: String): String =
-    value.substringBefore(" • ").substringBefore(" · ").removeSuffix(" - Topic")
-        .replace(downloadSymbols, " ").replace(Regex("\\s+"), " ").trim()
+    value.substringBefore(" • ").substringBefore(" · ")
+        .replace(downloadSymbols, " ")
+        .replace(channelNoiseSuffix, "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
 
-internal fun matchesDownloadedTrack(song: Song, candidate: MetadataMatch): Boolean {
-    if (song.durationMs <= 0 || candidate.durationMs <= 0 || abs(song.durationMs - candidate.durationMs) > 4_000) return false
-    val sourceArtist = normalized(cleanDownloadArtist(song.artist))
-    val artist = normalized(candidate.artist)
-    val title = normalized(song.title)
+internal fun parseDownloadTrackInfo(rawTitle: String, rawArtist: String): ParsedDownloadTrack {
+    val cleanedTitle = cleanDownloadTitle(rawTitle)
+    val cleanedArtist = cleanDownloadArtist(rawArtist)
+    val separators = listOf(" - ", " – ", " — ")
+    for (sep in separators) {
+        val idx = cleanedTitle.indexOf(sep)
+        if (idx > 0 && idx + sep.length < cleanedTitle.length) {
+            val left = cleanedTitle.substring(0, idx).trim()
+            val right = cleanedTitle.substring(idx + sep.length).trim()
+            if (left.isNotBlank() && right.isNotBlank()) {
+                val normArtist = normalized(cleanedArtist)
+                val normLeft = normalized(left)
+                val normRight = normalized(right)
+                return if (normArtist.isNotEmpty() && artistMatches(normRight, normArtist) && !artistMatches(normLeft, normArtist)) {
+                    ParsedDownloadTrack(title = left, artist = right)
+                } else {
+                    ParsedDownloadTrack(title = right, artist = left)
+                }
+            }
+        }
+    }
+    return ParsedDownloadTrack(title = cleanedTitle, artist = cleanedArtist)
+}
+
+internal fun buildDownloadMetadataQueries(song: Song): List<String> {
+    val parsed = parseDownloadTrackInfo(song.title, song.artist)
+    val cleanTitle = cleanDownloadTitle(song.title)
+    val coreTitle = stripFeaturing(parsed.title).ifBlank { parsed.title }
+    val cleanArtist = cleanDownloadArtist(song.artist)
+    val primaryParsedArtist = splitArtists(parsed.artist).firstOrNull().orEmpty()
+    val queries = linkedSetOf<String>()
+
+    fun addQuery(vararg parts: String) {
+        val q = parts.map { it.trim() }.filter { it.isNotBlank() }.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        if (q.length >= 2) queries.add(q)
+    }
+
+    if (parsed.artist.isNotBlank() && parsed.title.isNotBlank()) {
+        addQuery(coreTitle, primaryParsedArtist.ifBlank { parsed.artist })
+    }
+    val titleKey = normalized(cleanTitle)
+    val artistKey = normalized(cleanArtist)
+    if (artistKey.isNotEmpty() && !titleKey.contains(artistKey)) {
+        addQuery(cleanTitle, cleanArtist)
+    } else {
+        addQuery(cleanTitle)
+    }
+    if (coreTitle.isNotBlank()) addQuery(coreTitle)
+    if (cleanTitle.isNotBlank()) addQuery(cleanTitle)
+    return queries.toList()
+}
+
+internal fun pickBestDownloadedMatch(song: Song, candidates: List<MetadataMatch>): MetadataMatch? =
+    candidates
+        .mapNotNull { candidate -> scoreDownloadedMatch(song, candidate)?.let { score -> candidate to score } }
+        .maxByOrNull { it.second }
+        ?.first
+
+internal fun matchesDownloadedTrack(song: Song, candidate: MetadataMatch): Boolean =
+    scoreDownloadedMatch(song, candidate) != null
+
+private fun scoreDownloadedMatch(song: Song, candidate: MetadataMatch): Int? {
+    if (song.durationMs <= 0 || candidate.durationMs <= 0) return null
+    val durationDiff = abs(song.durationMs - candidate.durationMs)
+    val looksLikeVideo = videoHintRegex.containsMatchIn(song.title)
+    val maxDurationDiff = if (looksLikeVideo) 20_000L else 4_000L
+    if (durationDiff > maxDurationDiff) return null
+
+    val candArtist = normalized(candidate.artist)
+    val candTrack = normalized(candidate.title)
+    val candTrackCore = normalized(stripFeaturing(candidate.title))
+    if (candArtist.isEmpty() || candTrack.isEmpty()) return null
+
+    val parsed = parseDownloadTrackInfo(song.title, song.artist)
+    val rawTitle = normalized(song.title)
     val cleanTitle = normalized(cleanDownloadTitle(song.title))
-    val track = normalized(candidate.title)
-    if (artist.isEmpty() || track.isEmpty()) return false
-    return (sourceArtist == artist && (title == track || cleanTitle == track || cleanTitle == "$track $artist")) ||
-        title == "$artist $track" || cleanTitle == "$artist $track"
+    val parsedTitle = normalized(parsed.title)
+    val parsedTitleCore = normalized(stripFeaturing(parsed.title))
+    val sourceArtists = listOf(parsed.artist, cleanDownloadArtist(song.artist))
+        .map(::normalized)
+        .filter { it.isNotBlank() }
+        .distinct()
+
+    val artistMatched = sourceArtists.any { artistMatches(it, candArtist) } ||
+        rawTitle == "$candArtist $candTrack" ||
+        cleanTitle == "$candArtist $candTrack" ||
+        (cleanTitle.startsWith("$candArtist ") && cleanTitle.removePrefix("$candArtist ").let { it == candTrack || it == candTrackCore }) ||
+        (cleanTitle.endsWith(" $candArtist") && cleanTitle.removeSuffix(" $candArtist").let { it == candTrack || it == candTrackCore })
+
+    if (!artistMatched) return null
+
+    val titleScore = when {
+        parsedTitle == candTrack || cleanTitle == candTrack || rawTitle == candTrack -> 100
+        parsedTitleCore.isNotEmpty() && (parsedTitleCore == candTrackCore || parsedTitleCore == candTrack) -> 92
+        cleanTitle == "$candArtist $candTrack" || cleanTitle == "$candTrack $candArtist" -> 90
+        rawTitle == "$candArtist $candTrack" -> 88
+        parsedTitleCore.length >= 4 && candTrackCore.length >= 4 &&
+            (parsedTitleCore.contains(candTrackCore) || candTrackCore.contains(parsedTitleCore)) -> 78
+        tokenOverlap(parsedTitleCore.ifEmpty { cleanTitle }, candTrackCore.ifEmpty { candTrack }) >= 0.80 -> 72
+        else -> return null
+    }
+
+    val durationPenalty = (durationDiff / 500L).toInt()
+    val artworkBonus = if (candidate.artwork.isNotBlank()) 4 else 0
+    val syncedBonus = if (candidate.synced) 6 else 0
+    return titleScore + artworkBonus + syncedBonus - durationPenalty
+}
+
+private fun stripFeaturing(value: String): String =
+    value.replace(featuringBracket, "").replace(featuringInline, "").replace(Regex("\\s+"), " ").trim()
+
+private fun splitArtists(value: String): List<String> =
+    value.split(artistSplitRegex).map { it.trim() }.filter { it.isNotBlank() }
+
+private fun artistMatches(source: String, candidate: String): Boolean {
+    if (source.isEmpty() || candidate.isEmpty()) return false
+    if (source == candidate) return true
+    val sourceParts = splitArtists(source).map(::normalized).filter { it.isNotBlank() }
+    val candParts = splitArtists(candidate).map(::normalized).filter { it.isNotBlank() }
+    if (sourceParts.any { sp -> candParts.any { cp -> sp == cp } }) return true
+    val compactSource = source.replace(" ", "")
+    val compactCand = candidate.replace(" ", "")
+    if (compactSource == compactCand) return true
+    if (compactCand.length >= 4 && compactSource.startsWith(compactCand) && compactSource.endsWith("vevo")) return true
+    return false
+}
+
+private fun tokenOverlap(a: String, b: String): Double {
+    val ta = a.split(' ').filter { it.length > 1 }.toSet()
+    val tb = b.split(' ').filter { it.length > 1 }.toSet()
+    if (ta.isEmpty() || tb.isEmpty()) return 0.0
+    val common = ta.intersect(tb).size
+    return common.toDouble() / maxOf(ta.size, tb.size).toDouble()
 }
 
 private fun normalized(value: String) = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)

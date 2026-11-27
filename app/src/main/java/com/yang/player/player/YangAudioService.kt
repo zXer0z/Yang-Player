@@ -76,7 +76,9 @@ class YangAudioService : MediaSessionService() {
         }
         checkpoint = PlaybackSessionStore(this)
         checkpoint.load()?.let { saved ->
-            exoPlayer.setMediaItems(saved.songs.map(PlaybackSessionStore::item), saved.index, saved.positionMs)
+            exoPlayer.setMediaItems(saved.songs.mapIndexed { index, song ->
+                PlaybackSessionStore.item(song, index in saved.automaticIndices)
+            }, saved.index, saved.positionMs)
             exoPlayer.repeatMode = saved.repeat.takeIf { it in Player.REPEAT_MODE_OFF..Player.REPEAT_MODE_ALL } ?: Player.REPEAT_MODE_OFF
             exoPlayer.shuffleModeEnabled = saved.shuffle
             exoPlayer.playWhenReady = false
@@ -179,3 +181,4 @@ class YangAudioService : MediaSessionService() {
         }
     }
 }
+

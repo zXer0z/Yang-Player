@@ -10,8 +10,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.yang.player.data.OfficialAlbumTrack
 import com.yang.player.data.rememberArtistPhoto
 import com.yang.player.data.rememberMissingTracks
 import com.yang.player.model.Song
@@ -40,6 +43,8 @@ import com.yang.player.ui.components.SongOptionsMenuModal
 import com.yang.player.ui.theme.BackgroundDark
 import com.yang.player.ui.theme.LocalArtworkAccent
 import com.yang.player.ui.theme.rememberArtworkPalette
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun CollectionDetailScreen(
@@ -50,6 +55,9 @@ fun CollectionDetailScreen(
     cloudPlaylists: List<com.yang.player.data.CloudPlaylistSummary> = emptyList(),
     onCreateCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     onAddToCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
+    onSearchMissingTrack: (suspend (title: String, artist: String, album: String, durationMs: Long) -> Song?)? = null,
+    onPlayOnline: ((Song) -> Unit)? = null,
+    onDownloadOnline: ((Song) -> Unit)? = null,
 ) {
     key(title, isArtist) {
         val cover = tracks.firstOrNull { it.artworkUri != null } ?: tracks.firstOrNull()
@@ -57,11 +65,59 @@ fun CollectionDetailScreen(
         val effectiveCoverUri = if (isArtist && !artistPhoto.isNullOrBlank()) artistPhoto else cover?.artworkUri
         val palette = rememberArtworkPalette(effectiveCoverUri, cover)
         val body = lerp(BackgroundDark, palette.midColor, 0.40f)
+        val menuBg = lerp(BackgroundDark, palette.accentColor, 0.14f)
         val context = LocalContext.current
+        val scope = rememberCoroutineScope()
         var options by remember { mutableStateOf<Song?>(null) }
+        var loadingMissingId by remember { mutableStateOf<Long?>(null) }
         val minutes = remember(tracks) { tracks.sumOf { it.durationMs } / 60_000 }
         val albumCredit = remember(tracks) { com.yang.player.data.LibraryGrouping(tracks).let { groups -> tracks.firstOrNull()?.let(groups::albumCredit).orEmpty() } }
         val missingTracks by rememberMissingTracks(if (!isArtist) title else "", if (!isArtist) albumCredit else "", tracks)
+
+        fun resolveAndRunMissing(missing: OfficialAlbumTrack, forDownload: Boolean) {
+            if (loadingMissingId != null) return
+            val searcher = onSearchMissingTrack
+            if (searcher == null) {
+                Toast.makeText(context, "Búsqueda online no disponible.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            loadingMissingId = missing.id
+            scope.launch {
+                try {
+                    val found = searcher(missing.title, missing.artist.ifBlank { albumCredit }, title, missing.durationSec * 1000L)
+                    if (found != null) {
+                        val enriched = found.copy(artworkUri = cover?.artworkUri ?: found.artworkUri)
+                        if (forDownload) {
+                            onDownloadOnline?.invoke(enriched)
+                        } else {
+                            onPlayOnline?.invoke(enriched)
+                        }
+                    } else if (!forDownload && !missing.previewUrl.isNullOrBlank()) {
+                        val previewSong = Song(
+                            id = "preview_${missing.id}",
+                            title = missing.title,
+                            artist = missing.artist,
+                            album = title,
+                            durationMs = missing.durationSec * 1000L,
+                            mediaUri = missing.previewUrl,
+                            artworkUri = cover?.artworkUri,
+                            format = com.yang.player.model.AudioFormat.MP3
+                        )
+                        Toast.makeText(context, "Sin resultado en YouTube · reproduciendo muestra (30s)", Toast.LENGTH_SHORT).show()
+                        onPlay(previewSong, listOf(previewSong))
+                    } else {
+                        Toast.makeText(context, "No se encontró «${missing.title}» en YouTube.", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Error al buscar «${missing.title}» en YouTube.", Toast.LENGTH_SHORT).show()
+                } finally {
+                    loadingMissingId = null
+                }
+            }
+        }
+
         CompositionLocalProvider(LocalArtworkAccent provides palette.accentColor) {
             Box(Modifier.fillMaxSize().background(body)) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomContentPadding)) {
@@ -133,24 +189,11 @@ fun CollectionDetailScreen(
                                 track = missing,
                                 coverUri = cover?.artworkUri,
                                 accentColor = palette.accentColor,
-                                onClick = {
-                                    if (!missing.previewUrl.isNullOrBlank()) {
-                                        val previewSong = Song(
-                                            id = "preview_${missing.id}",
-                                            title = missing.title,
-                                            artist = missing.artist,
-                                            album = title,
-                                            durationMs = missing.durationSec * 1000L,
-                                            mediaUri = missing.previewUrl,
-                                            artworkUri = cover?.artworkUri,
-                                            format = com.yang.player.model.AudioFormat.MP3
-                                        )
-                                        Toast.makeText(context, "Reproduciendo muestra oficial (30s) · ${missing.title}", Toast.LENGTH_SHORT).show()
-                                        onPlay(previewSong, listOf(previewSong))
-                                    } else {
-                                        Toast.makeText(context, "Pista faltante: ${missing.title}", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                                menuBg = menuBg,
+                                isLoading = loadingMissingId == missing.id,
+                                enabled = loadingMissingId == null,
+                                onPlayOnline = { resolveAndRunMissing(missing, forDownload = false) },
+                                onDownloadOnline = { resolveAndRunMissing(missing, forDownload = true) }
                             )
                         }
                     }
@@ -171,11 +214,16 @@ fun CollectionDetailScreen(
 
 @Composable
 private fun MissingTrackRow(
-    track: com.yang.player.data.OfficialAlbumTrack,
+    track: OfficialAlbumTrack,
     coverUri: String?,
     accentColor: Color,
-    onClick: () -> Unit
+    menuBg: Color,
+    isLoading: Boolean,
+    enabled: Boolean,
+    onPlayOnline: () -> Unit,
+    onDownloadOnline: () -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val durationStr = remember(track.durationSec) {
         val m = track.durationSec / 60
         val s = track.durationSec % 60
@@ -185,13 +233,13 @@ private fun MissingTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 9.dp),
+            .clickable(enabled = enabled, onClick = onPlayOnline)
+            .padding(start = 24.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(46.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color.White.copy(alpha = 0.05f)),
             contentAlignment = Alignment.Center
@@ -202,34 +250,44 @@ private fun MissingTrackRow(
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(0.55f),
+                        .alpha(0.42f),
                     contentScale = ContentScale.Crop
                 )
             } else {
                 Icon(
                     Icons.Rounded.Album,
                     null,
-                    tint = Color.White.copy(alpha = 0.25f),
+                    tint = Color.White.copy(alpha = 0.22f),
                     modifier = Modifier.size(22.dp)
                 )
             }
+            if (isLoading) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = accentColor,
+                        trackColor = accentColor.copy(alpha = 0.25f),
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
         }
 
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
-                color = Color.White.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.54f),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
-                text = track.artist,
-                color = Color.White.copy(alpha = 0.40f),
+                text = if (isLoading) "Buscando en YouTube…" else track.artist,
+                color = if (isLoading) accentColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.34f),
                 fontSize = 12.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -240,8 +298,45 @@ private fun MissingTrackRow(
 
         Text(
             text = durationStr,
-            color = Color.White.copy(alpha = 0.35f),
-            fontSize = 12.5.sp
+            color = Color.White.copy(alpha = 0.32f),
+            fontSize = 12.sp
         )
+
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                enabled = enabled,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MoreHoriz,
+                    contentDescription = "Opciones de ${track.title}",
+                    tint = Color.White.copy(alpha = 0.42f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = menuBg
+            ) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = accentColor, modifier = Modifier.size(20.dp)) },
+                    text = { Text("Reproducir", color = Color.White) },
+                    onClick = {
+                        menuExpanded = false
+                        onPlayOnline()
+                    }
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Rounded.Download, null, tint = accentColor, modifier = Modifier.size(20.dp)) },
+                    text = { Text("Descargar", color = Color.White) },
+                    onClick = {
+                        menuExpanded = false
+                        onDownloadOnline()
+                    }
+                )
+            }
+        }
     }
 }
