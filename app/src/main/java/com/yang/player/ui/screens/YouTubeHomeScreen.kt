@@ -7,15 +7,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +46,6 @@ import com.yang.player.ui.theme.TextWhite
 import kotlinx.coroutines.CancellationException
 import java.time.LocalTime
 
-private enum class HomeType(val title: String) { FOR_YOU("Para ti"), MUSIC("Música"), VIDEOS("Videos"), FOLLOWING("Siguiendo") }
 private enum class HomePage(val title: String) { HISTORY("Historial"), LATER("Ver más tarde"), PLAYLISTS("Tus playlists"), UPLOADS("Novedades de tus canales") }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,7 +67,6 @@ internal fun YouTubeHomeScreen(
     val preferences by online.preferences.collectAsState()
     val clipboard = LocalClipboardManager.current
     val accent = LocalArtworkAccent.current
-    var type by rememberSaveable { mutableStateOf(HomeType.FOR_YOU) }
     var page by rememberSaveable { mutableStateOf<HomePage?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
@@ -77,23 +76,21 @@ internal fun YouTubeHomeScreen(
     var uploadsBusy by remember { mutableStateOf(false) }
     var discoveryError by remember { mutableStateOf(false) }
     var uploadsError by remember { mutableStateOf(false) }
-    val videoSeed = history.firstOrNull { it.song.durationMs >= 480_000L }?.song
-    val musicSeed = history.firstOrNull { it.song.durationMs in 1L until 480_000L }?.song
+    val pinnedHistory = remember(online, account.handle, account.connected, refresh) { online.homeHistory(history) }
+    val videoSeed = pinnedHistory.firstOrNull { it.song.durationMs >= 480_000L }?.song
+    val musicSeed = pinnedHistory.firstOrNull { it.song.durationMs in 1L until 480_000L }?.song
     val videoPicks by rememberYouTubePicks(online, videoSeed, music = false, refresh)
     val musicPicks by rememberYouTubePicks(online, musicSeed, music = true, refresh)
-    val recentlyPlayed = remember(history) { history.take(20).mapTo(mutableSetOf()) { it.song.id } }
     val savedIds = remember(preferences.watchLater) { preferences.watchLater.mapTo(mutableSetOf(), Song::id) }
 
     BackHandler(page != null) { page = null }
     LaunchedEffect(online) { online.loadHome() }
-    LaunchedEffect(page, type) { listState.scrollToItem(0) }
-    LaunchedEffect(online, type, refresh) {
-        if (type == HomeType.FOLLOWING) return@LaunchedEffect
-        discovery = emptyList()
+    LaunchedEffect(page) { listState.scrollToItem(0) }
+    LaunchedEffect(online, refresh) {
         discoveryBusy = true
         discoveryError = false
         try {
-            discovery = online.discover(if (type == HomeType.VIDEOS) YouTubeDiscovery.VIDEOS else YouTubeDiscovery.MUSIC, refresh > 0)
+            discovery = online.homeDiscovery()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -121,7 +118,7 @@ internal fun YouTubeHomeScreen(
         }
     }
 
-    val reload = { refresh++; online.loadHome(force = true) }
+    val reload = { online.resetHomeFeed(); refresh++; online.loadHome(force = true) }
     val greeting = when (LocalTime.now().hour) {
         in 6..11 -> "Buenos días,"
         in 12..18 -> "Buenas tardes,"
@@ -209,117 +206,76 @@ internal fun YouTubeHomeScreen(
                     }) { Icon(Icons.Rounded.ContentPaste, "Pegar enlace de YouTube", tint = accent, modifier = Modifier.size(21.dp)) }
                 }
             }
-            item("home_navigation") {
-                var browseMenu by remember { mutableStateOf(false) }
-                var libraryMenu by remember { mutableStateOf(false) }
+            val featured = online.featuredHomeSong((musicPicks + discovery).filter(preferences::allows))?.takeIf(preferences::allows)
+            if (featured != null) item("featured") {
+                FeaturedYouTubeSong(featured) { onPlay(featured) }
+            }
+
+            item("library_shortcuts") {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box {
-                        TextButton(onClick = { browseMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text(type.title, color = accent, fontWeight = FontWeight.SemiBold)
-                            Icon(Icons.Rounded.ExpandMore, null, tint = accent, modifier = Modifier.size(18.dp))
-                        }
-                        YangDropdownMenu(expanded = browseMenu, onDismissRequest = { browseMenu = false }) {
-                            HomeType.entries.forEach { destination ->
-                                DropdownMenuItem(
-                                    text = { Text(destination.title, color = if (destination == type) accent else TextWhite) },
-                                    trailingIcon = if (destination == type) {
-                                        { Icon(Icons.Rounded.Check, "Seleccionado", tint = accent, modifier = Modifier.size(18.dp)) }
-                                    } else null,
-                                    onClick = { browseMenu = false; type = destination }
-                                )
-                            }
-                        }
-                    }
-                    Box {
-                        TextButton(onClick = { libraryMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text("Biblioteca", color = TextWhite.copy(alpha = .77f))
-                            Icon(Icons.Rounded.ExpandMore, null, tint = TextWhite.copy(alpha = .70f), modifier = Modifier.size(18.dp))
-                        }
-                        YangDropdownMenu(expanded = libraryMenu, onDismissRequest = { libraryMenu = false }) {
-                            listOf(HomePage.HISTORY, HomePage.LATER, HomePage.PLAYLISTS).forEach { destination ->
-                                DropdownMenuItem(
-                                    text = { Text(destination.title, color = TextWhite) },
-                                    onClick = {
-                                        libraryMenu = false
-                                        if (destination == HomePage.PLAYLISTS && !account.connected) onAccount() else page = destination
-                                    }
-                                )
-                            }
+                    listOf(HomePage.HISTORY, HomePage.LATER, HomePage.PLAYLISTS).forEach { destination ->
+                        TextButton(onClick = {
+                            if (destination == HomePage.PLAYLISTS && !account.connected) onAccount() else page = destination
+                        }) {
+                            Text(
+                                when (destination) {
+                                    HomePage.HISTORY -> "Historial"
+                                    HomePage.LATER -> "Más tarde"
+                                    else -> "Playlists"
+                                },
+                                color = accent, fontSize = 13.sp
+                            )
                         }
                     }
                 }
             }
-            if (type == HomeType.FOR_YOU || type == HomeType.VIDEOS) {
-                if (videoSeed != null && videoPicks.any(preferences::allows)) {
-                    item("video_picks") {
-                        YouTubeSectionTitle("Porque viste…", subtitle = videoSeed.title)
-                        YouTubeCards(videoPicks.filter(preferences::allows).take(8), onPlay, recommendationMenu)
-                    }
+            val listening = (musicPicks + discovery).filter(preferences::allows).distinctBy(Song::id).take(8)
+            item("listening_title") { YouTubeSectionTitle("Para escuchar") }
+            if (listening.isNotEmpty()) {
+                item("listening_cards") { YouTubeCards(listening, onPlay, recommendationMenu) }
+            } else if (!discoveryBusy) {
+                item("listening_empty") {
+                    HomeMessage(
+                        if (discoveryError) "No se pudieron cargar las sugerencias." else "Busca una canción para empezar.",
+                        if (discoveryError) "Reintentar" else "Buscar",
+                        if (discoveryError) reload else { { onSearch(null) } }
+                    )
                 }
             }
-            if ((type == HomeType.FOR_YOU || type == HomeType.MUSIC) && musicSeed != null && musicPicks.any(preferences::allows)) {
-                item("music_picks_title") { YouTubeSectionTitle("Porque escuchaste…", subtitle = musicSeed.title) }
-                youtubeSongList(musicPicks.filter(preferences::allows).take(4), onPlay, recommendationMenu, "because_music")
-            }
-            if (type == HomeType.FOLLOWING || (type == HomeType.FOR_YOU && visibleUploads.isNotEmpty())) {
-                item("following") {
-                    YouTubeSectionTitle("Novedades de tus canales", "Ver todo", onAction = { page = HomePage.UPLOADS }.takeIf { visibleUploads.isNotEmpty() })
-                    if (preferences.following.isNotEmpty()) {
-                        LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(preferences.following, key = { it.url }) { channel ->
-                                Column(Modifier.width(76.dp).clip(RoundedCornerShape(12.dp)).clickable { online.openChannel(channel) }.padding(4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally) {
-                                    AsyncImage(channel.image, null, Modifier.size(46.dp).clip(CircleShape).background(SurfaceCard), contentScale = ContentScale.Crop)
-                                    Text(channel.name, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-                when {
-                    preferences.following.isEmpty() -> item { HomeMessage("Abre un canal desde un video o la búsqueda y toca Seguir.", "Buscar canales") {
-                        online.selectSearchType(YouTubeSearchType.CHANNELS)
-                        onSearch(null)
-                    } }
-                    uploadsError -> item { HomeMessage("No se pudieron actualizar los canales.", "Reintentar", reload) }
-                    visibleUploads.isEmpty() && !uploadsBusy -> item { HomeMessage("Aún no hay videos de los canales que sigues.") }
-                    else -> youtubeSongList(visibleUploads.take(if (type == HomeType.FOLLOWING) 24 else 3), onPlay, recommendationMenu, "uploads")
+            item("playlists_title") {
+                YouTubeSectionTitle("Tus playlists", "Ver todas") {
+                    if (account.connected) page = HomePage.PLAYLISTS else onAccount()
                 }
             }
-            if (type != HomeType.FOLLOWING) {
-                val suggestions = discovery.filter { preferences.allows(it) && it.id !in recentlyPlayed }
-                if (suggestions.isNotEmpty()) {
-                    item("discover") {
-                        YouTubeSectionTitle(if (type == HomeType.VIDEOS) "Para ver" else "Para escuchar")
-                        YouTubeCards(suggestions.take(12), onPlay, recommendationMenu)
-                    }
-                }
-                if (discoveryError && discovery.isEmpty() && state.shelves.isEmpty()) {
-                    item("discover_error") { HomeMessage("No se pudieron cargar las sugerencias.", "Reintentar", reload) }
-                }
-            }
-            if (type == HomeType.FOR_YOU || type == HomeType.MUSIC) {
-                state.shelves.forEachIndexed { index, shelf ->
-                    val songs = shelf.songs.filter(preferences::allows)
-                    if (songs.isNotEmpty() || shelf.playlists.isNotEmpty()) {
-                        item("shelf_$index") {
-                            YouTubeSectionTitle(shelf.title)
-                            if (songs.isNotEmpty()) YouTubeCards(songs.take(12), onPlay, recommendationMenu)
-                            if (shelf.playlists.isNotEmpty()) YouTubePlaylistCards(shelf.playlists.take(10), onPlaylist)
-                        }
-                    }
-                }
-                if (state.playlists.isNotEmpty()) item("playlists") {
-                    YouTubeSectionTitle("Tus playlists", "Ver todas") { page = HomePage.PLAYLISTS }
+            item("playlists") {
+                if (state.playlists.isNotEmpty()) {
                     YouTubePlaylistCards(state.playlists.take(8), onPlaylist)
-                }
-                if (state.homeError != null && state.shelves.isEmpty()) {
-                    item("home_error") { HomeMessage(state.homeError.orEmpty(), "Reintentar", reload) }
+                } else if (!state.loadingHome) {
+                    HomeMessage(
+                        if (account.connected) "Aquí aparecerán tus playlists de YouTube." else "Conecta tu cuenta para ver tus playlists.",
+                        if (account.connected) "Actualizar" else "Conectar",
+                        if (account.connected) reload else onAccount
+                    )
                 }
             }
+            if (preferences.following.isNotEmpty()) {
+                item("following_title") {
+                    YouTubeSectionTitle("Tus canales", "Ver todo") { page = HomePage.UPLOADS }
+                }
+                youtubeSongList(visibleUploads.take(3), onPlay, recommendationMenu, "uploads")
+                if (uploadsError) item("uploads_error") {
+                    HomeMessage("No se pudieron actualizar los canales.", "Reintentar", reload)
+                }
+            }
+            val watching = videoPicks.filter(preferences::allows).take(6)
+            if (watching.isNotEmpty()) item("watching") {
+                YouTubeSectionTitle("Para ver")
+                YouTubeCards(watching, onPlay, recommendationMenu)
+            }
+
         }
     }
 }
@@ -330,7 +286,7 @@ private fun rememberYouTubePicks(online: OnlineCoordinator, seed: Song?, music: 
         value = emptyList()
         if (seed != null) {
             try {
-                value = if (music) online.recommendSearchQueue(seed) else online.relatedVideos(seed)
+                value = online.homePicks(seed, music)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -364,8 +320,8 @@ private fun YouTubeSectionTitle(title: String, action: String = "", subtitle: St
 @Composable
 private fun YouTubeCards(songs: List<Song>, onPlay: (Song) -> Unit, actions: @Composable (Song) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(songs.distinctBy(Song::id), key = { it.id }) { song ->
-            YouTubeCard(song, Modifier.width(176.dp), song.artist, { onPlay(song) }) { actions(song) }
+        itemsIndexed(songs.distinctBy(Song::id), key = { _, song -> song.id }) { index, song ->
+            YouTubeCard(song, Modifier.width(176.dp).enterMotion(song.id, (index % 4) * 45), song.artist, { onPlay(song) }) { actions(song) }
         }
     }
 }
@@ -388,11 +344,37 @@ private fun YouTubeCard(song: Song, modifier: Modifier, subtitle: String, onPlay
 private fun YouTubePlaylistCards(playlists: List<OnlinePlaylist>, onPlaylist: (OnlinePlaylist) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(playlists.distinctBy(OnlinePlaylist::id), key = { it.id }) { playlist ->
-            Column(Modifier.width(106.dp).clip(RoundedCornerShape(12.dp)).clickable { onPlaylist(playlist) }) {
-                AsyncImage(playlist.image, null, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))
+            Column(Modifier.width(132.dp).clip(RoundedCornerShape(20.dp)).clickable { onPlaylist(playlist) }) {
+                AsyncImage(playlist.image, null, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp))
                     .background(SurfaceCard), contentScale = ContentScale.Crop)
                 Text(playlist.title, Modifier.padding(top = 6.dp), color = TextWhite, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
+        }
+    }
+}
+
+@Composable
+private fun FeaturedYouTubeSong(song: Song, onPlay: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).enterMotion(song.id, 70)
+            .height(224.dp).clip(RoundedCornerShape(28.dp)).background(SurfaceCard).clickable(onClick = onPlay)
+    ) {
+        AsyncImage(song.artworkUri, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+            listOf(Color.Black.copy(alpha = .04f), Color.Black.copy(alpha = .86f))
+        )))
+        Row(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
+            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(song.artist, color = Color.White.copy(alpha = .75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            FilledIconButton(
+                onClick = onPlay, modifier = Modifier.size(52.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = LocalArtworkAccent.current, contentColor = Color(0xFF101214))
+            ) { Icon(Icons.Rounded.PlayArrow, "Escuchar ${song.title}", Modifier.size(30.dp)) }
         }
     }
 }

@@ -41,7 +41,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.yang.player.model.Song
-import com.yang.player.ui.theme.HiResCyan
 import com.yang.player.ui.theme.SurfaceCard
 import com.yang.player.ui.theme.TextMuted
 import com.yang.player.ui.theme.TextWhite
@@ -56,8 +55,6 @@ fun HeroContinueListeningCarousel(
 ) {
     if (featuredSongs.isEmpty()) return
 
-    // 100% unified carousel design: Every card uses the pure uncropped carátula format!
-    // No mismatched solid cards leaving empty black gaps.
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
@@ -66,14 +63,12 @@ fun HeroContinueListeningCarousel(
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         items(featuredSongs, key = { it.id }) { song ->
-            val isCurrent = song.id == currentPlayingSongId
-            val isPlayingThis = isCurrent && isPlaying
-
+            val isThisSongPlaying = song.id == currentPlayingSongId && isPlaying
             CleanSongHeroItem(
                 song = song,
-                isPlayingThis = isPlayingThis,
-                onCardClick = { onSongClick(song) },
-                onPlayClick = { onPlayToggle(song) }
+                isPlaying = isThisSongPlaying,
+                onClick = { onSongClick(song) },
+                onPlayToggle = { onPlayToggle(song) }
             )
         }
     }
@@ -82,13 +77,11 @@ fun HeroContinueListeningCarousel(
 @Composable
 private fun CleanSongHeroItem(
     song: Song,
-    isPlayingThis: Boolean,
-    onCardClick: () -> Unit,
-    onPlayClick: () -> Unit
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onPlayToggle: () -> Unit
 ) {
     val context = LocalContext.current
-
-    // Request full 600x600 HD resolution for crystal-clear album covers
     val imageRequest = remember(song.artworkUri) {
         ImageRequest.Builder(context)
             .data(song.artworkUri)
@@ -101,9 +94,8 @@ private fun CleanSongHeroItem(
     Column(
         modifier = Modifier
             .width(210.dp)
-            .clickable { onCardClick() }
+            .clickable { onClick() }
     ) {
-        // 1. Full uncropped square album artwork in HD (NO forced background box, 1:1 true aspect ratio!)
         Box(
             modifier = Modifier
                 .size(210.dp)
@@ -122,7 +114,6 @@ private fun CleanSongHeroItem(
                 tint = Color.White.copy(alpha = 0.2f),
                 modifier = Modifier.size(48.dp)
             )
-
             AsyncImage(
                 model = imageRequest,
                 contentDescription = song.title,
@@ -133,7 +124,6 @@ private fun CleanSongHeroItem(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 2. Info Row: Title, Artist & Format badge on left; circular play button on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -163,18 +153,17 @@ private fun CleanSongHeroItem(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Circular Play Button (White with black icon)
             Box(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(Color.White)
-                    .clickable { onPlayClick() },
+                    .clickable { onPlayToggle() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isPlayingThis) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlayingThis) "Pausa" else "Reproducir",
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pausa" else "Reproducir",
                     tint = Color.Black,
                     modifier = Modifier.size(22.dp)
                 )

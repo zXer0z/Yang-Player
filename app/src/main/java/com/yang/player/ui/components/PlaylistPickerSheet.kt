@@ -30,7 +30,7 @@ fun PlaylistPickerSheet(
     onAddToCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    val context=LocalContext.current;val store=remember { PlaylistStore.get(context) };val lists by store.playlists.collectAsState()
+    val context=LocalContext.current;val store=remember { PlaylistStore.get(context) };val lists by store.playlists.collectAsState(initial = emptyList())
     val accent=LocalArtworkAccent.current;var name by rememberSaveable { mutableStateOf("") }
     val sheetColor = if (songs.any(Song::isOnline)) com.yang.player.ui.theme.LocalOverlaySurface.current else lerp(BackgroundDark, accent, .08f)
     ModalBottomSheet(onDismissRequest=onDismiss,sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=sheetColor) {

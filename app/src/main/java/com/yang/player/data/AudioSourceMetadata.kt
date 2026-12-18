@@ -33,8 +33,15 @@ class AudioSourceMetadata(private val context: Context) {
                     result = SourcePcmInfo(number(MediaFormat.KEY_SAMPLE_RATE), bits)
                     break
                 }
+                if (result.rate == 0) {
+                    DsdHeaderParser.parse(context, uri)?.let { dsd ->
+                        result = SourcePcmInfo(dsd.dsdRateHz, 1)
+                    }
+                }
                 result
-            } catch (_: Exception) { SourcePcmInfo() }
+            } catch (_: Exception) {
+                DsdHeaderParser.parse(context, uri)?.let { SourcePcmInfo(it.dsdRateHz, 1) } ?: SourcePcmInfo()
+            }
             finally { extractor.release() }
         }
     }

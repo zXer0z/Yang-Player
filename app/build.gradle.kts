@@ -7,22 +7,14 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-fun debugCertificateSha256(): String {
-    val certificateFile = File(System.getProperty("user.home"), ".android/debug.keystore")
-    require(certificateFile.isFile) { "Create the debug keystore first: tools/Prepare-DebugSigning.ps1 (see README)." }
-    val keys = KeyStore.getInstance(KeyStore.getDefaultType())
-    certificateFile.inputStream().use { keys.load(it, "android".toCharArray()) }
-    return MessageDigest.getInstance("SHA-256").digest(keys.getCertificate("androiddebugkey").encoded)
-        .joinToString("") { "%02x".format(it.toInt() and 255) }
-}
-
 android {
     namespace = "com.yang.player"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
-    val configuredNdk = providers.gradleProperty("ndkPath").orNull
-    if (configuredNdk != null) ndkPath = configuredNdk
-    else rootProject.file(".tools/android-ndk-r27c").takeIf { it.isDirectory }?.let { ndkPath = it.absolutePath }
+    val localNdk = rootProject.file(".tools/android-ndk-r27c")
+    if (localNdk.isDirectory) {
+        ndkPath = localNdk.absolutePath
+    }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { ndkBuild { path = file("src/main/cpp/Android.mk") } }
 
@@ -30,11 +22,20 @@ android {
         applicationId = "com.yang.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.0.15"
-        val yinCert = providers.gradleProperty("yinCertSha256").orNull ?: debugCertificateSha256()
-        require(yinCert.matches(Regex("[a-fA-F0-9]{64}"))) { "Invalid yinCertSha256" }
-        buildConfigField("String", "YIN_CERT_SHA256", "\"${yinCert.lowercase()}\"")
+        versionCode = 24
+        versionName = "1.0.23"
+        val yinKeystore = rootProject.file("../MP3_player/build/debug.jks")
+        val yinCert = if (yinKeystore.isFile) {
+            val yinKeys = KeyStore.getInstance(KeyStore.getDefaultType())
+            yinKeystore.inputStream().use { yinKeys.load(it, "android".toCharArray()) }
+            MessageDigest.getInstance("SHA-256")
+                .digest(yinKeys.getCertificate("debug").encoded)
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+        } else {
+            System.getenv("YIN_CERT_SHA256")
+                ?: "72da92de5313d5b1b0b4674333239a702dfa2e2d212c73c9bcd14ea5f016718c"
+        }
+        buildConfigField("String", "YIN_CERT_SHA256", "\"$yinCert\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -48,10 +49,22 @@ android {
         externalNativeBuild { ndkBuild { arguments += "APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true" } }
     }
 
+    signingConfigs {
+        val ciKeystore = System.getenv("YANG_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }?.let(::file)
+        if (ciKeystore != null && ciKeystore.isFile) {
+            create("releaseEnv") {
+                storeFile = ciKeystore
+                storePassword = System.getenv("YANG_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("YANG_KEY_ALIAS")
+                keyPassword = System.getenv("YANG_KEY_PASSWORD") ?: System.getenv("YANG_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("releaseEnv") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

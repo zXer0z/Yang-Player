@@ -32,6 +32,7 @@ class YangAudioSink(context: Context) : AudioSink {
     private var activeFormat: Format? = null
     private var profile: EngineProfile? = null
     private var revision = -1L
+    private var routingRevision = -1L
     private var attributes = AudioAttributes.DEFAULT
     private var requestedDevice: AudioDeviceInfo? = null
     private var sessionId = 0
@@ -99,8 +100,9 @@ class YangAudioSink(context: Context) : AudioSink {
         if (lastRequestKey != null && lastRequestKey != key) { fallbackKey = null; fallbackReason = "" }
         lastRequestKey = key
         outputChannels = min(2, input.channelCount)
-        val predicted = store.predictedDevice()
-        val device = requestedDevice ?: if (settings.route != AudioRoute.SPEAKER) predicted else null
+        // A predicted device is telemetry, not an explicit user routing request.
+        // Pinning it prevents Android from moving media to newly connected headphones.
+        val device = requestedDevice?.let { store.outputDevice(it.id) }?.takeIf(AudioEngineStore::isMediaOutput)
         var last: Exception? = null
         val candidates = if (fallbackKey == requestKey(settings)) listOf("AudioTrack") else when(settings.backend) {
             OutputBackend.HI_RES -> listOf("AAudio exclusivo", "AAudio", "AudioTrack")
@@ -173,16 +175,20 @@ class YangAudioSink(context: Context) : AudioSink {
         note = buildList {
             if (fallbackKey == requestKey(settings)) add("$fallbackReason Se usa AudioTrack para mantener la reproducción.")
             if (settings.backend == OutputBackend.HI_RES && !exclusive) add("No se obtuvo acceso exclusivo; se usa $backendName.")
+            if (fallbackKey != key && settings.backend in listOf(OutputBackend.AAUDIO, OutputBackend.OPENSL) && backendName == "AudioTrack") {
+                add("${settings.backend.label} no pudo abrir la salida; se usa AudioTrack.")
+            }
             if (outputRate != settings.rate || outputEncoding != settings.encoding) add("Formato adaptado a lo que aceptó la salida.")
             if (backendName == "OpenSL ES") add("OpenSL ES usa PCM de 16 bits hasta 48 kHz en esta implementación.")
             if (settings.route == AudioRoute.BLUETOOTH) add("PCM de la app; el códec Bluetooth lo negocia Android.")
         }.joinToString(" ")
         dsp = NativeAudio.create(input.sampleRate, input.channelCount, input.pcmEncoding, outputRate, outputChannels, outputEncoding)
         if (dsp == 0L) { closeOutput(); throw AudioSink.InitializationException(0, outputRate, outputChannels, 0, input, false, IllegalStateException("No se pudo crear el DSP")) }
-        activeFormat = input; profile = settings; revision = store.revision
+        activeFormat = input; profile = settings; revision = store.revision; routingRevision = store.routingRevision
         applyDsp(settings)
         if (playing) startOutput()
-        android.util.Log.i("YangAudio", "Opened ${settings.backend} -> $backendName rate=$outputRate encoding=$outputEncoding playing=$playing device=${device?.id}")
+        val nativeDeviceId = if (nativeOutput != 0L) NativeAudio.outputInfo(nativeOutput).getOrNull(6)?.takeIf { it > 0 } else null
+        android.util.Log.i("YangAudio", "Opened ${settings.backend} -> $backendName rate=$outputRate encoding=$outputEncoding playing=$playing preferredDevice=${device?.id} nativeDevice=$nativeDeviceId")
         report()
     }
     private fun applyDsp(settings: EngineProfile) {
@@ -268,7 +274,7 @@ class YangAudioSink(context: Context) : AudioSink {
         val settings = store.profile()
         checkNativeProgress()
         if (nativeFailure != null) recoverNative(input, settings, presentationTimeUs)
-        val structuralChange = activeFormat != input || profile?.let { it.backend != settings.backend || it.rate != settings.rate || it.encoding != settings.encoding || it.bufferMs != settings.bufferMs || it.route != settings.route } != false
+        val structuralChange = routingRevision != store.routingRevision || activeFormat != input || profile?.let { it.backend != settings.backend || it.rate != settings.rate || it.encoding != settings.encoding || it.bufferMs != settings.bufferMs || it.route != settings.route } != false
         if (dsp == 0L || structuralChange) {
             val key = requestKey(settings)
             if (transitionKey != key) { transitionKey = key; transitionAt = SystemClock.elapsedRealtime() }
@@ -276,7 +282,7 @@ class YangAudioSink(context: Context) : AudioSink {
             // switch must never wait indefinitely for that exact last frame count.
             val drained = drainPending() && !hasPendingData()
             val budget = max(500L, (profile?.bufferMs ?: 200) * 2L)
-            if (dsp != 0L && !drained && playing && profile?.route == settings.route && SystemClock.elapsedRealtime() - transitionAt < budget) return false
+            if (dsp != 0L && !drained && playing && routingRevision == store.routingRevision && profile?.route == settings.route && SystemClock.elapsedRealtime() - transitionAt < budget) return false
             val anchor = if (firstTimestamp == C.TIME_UNSET) presentationTimeUs else firstTimestamp + head() * 1_000_000L / outputRate
             android.util.Log.i("YangAudio", "Switch ${profile?.backend} -> ${settings.backend}, drained=$drained playing=$playing submitted=$submitted head=${head()}")
             open(input, settings)
@@ -338,8 +344,10 @@ class YangAudioSink(context: Context) : AudioSink {
     override fun setAudioSessionId(audioSessionId: Int) { sessionId = audioSessionId }
     override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) {}
     override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) {
-        requestedDevice = audioDeviceInfo
-        val target = if (audioDeviceInfo != null && AudioEngineStore.routeOf(audioDeviceInfo) != AudioRoute.SPEAKER) audioDeviceInfo else null
+        val previous = requestedDevice?.id
+        requestedDevice = audioDeviceInfo?.takeIf(AudioEngineStore::isMediaOutput)
+        if (previous != requestedDevice?.id) routingRevision = -1L
+        val target = requestedDevice?.takeIf { AudioEngineStore.routeOf(it) != AudioRoute.SPEAKER }
         track?.setPreferredDevice(target)
     }
     override fun enableTunnelingV21() { throw IllegalStateException("El DSP Yang no usa tunneling") }
@@ -353,7 +361,8 @@ class YangAudioSink(context: Context) : AudioSink {
         val input = activeFormat ?: return
         val settings = profile ?: return
         val nativeInfo = if (nativeOutput != 0L) NativeAudio.outputInfo(nativeOutput) else null
-        val device = track?.routedDevice ?: store.predictedDevice()
+        val device = track?.routedDevice ?: nativeInfo?.getOrNull(6)?.takeIf { it > 0 }?.let(store::outputDevice)
+            ?: store.predictedDevice()
         store.report(EngineTelemetry(backendName, device?.productName?.toString() ?: settings.route.label, settings.route,
             settings.rate, settings.encoding, outputRate, outputEncoding, outputChannels, bufferFrames,
             track?.underrunCount ?: nativeInfo?.getOrNull(5) ?: -1, input.sampleRate, input.pcmEncoding, note = note, exclusive = exclusive))

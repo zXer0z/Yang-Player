@@ -453,8 +453,148 @@ final class YouTubeMusicClient {
     private static String bestThumbnail(JSONObject renderer,int depth) {
         if(renderer==null||depth>4)return null;
         JSONArray images=renderer.optJSONArray("thumbnails");
-        if(images!=null){String best=null;int distance=Integer.MAX_VALUE;for(int i=0;i<images.length();i++){JSONObject item=images.optJSONObject(i);if(item==null)continue;String url=item.optString("url");if(!url.startsWith("https://"))continue;int next=Math.abs(item.optInt("width",400)-400);if(next<distance){distance=next;best=url;}}if(best!=null)return best;}
+        if(images!=null){
+            String best=null;int bestArea=-1;
+            for(int i=0;i<images.length();i++){
+                JSONObject item=images.optJSONObject(i);if(item==null)continue;
+                String url=item.optString("url");if(!url.startsWith("https://"))continue;
+                int w=item.optInt("width",0);int h=item.optInt("height",0);
+                int area=(w>0&&h>0)?w*h:(w>0?w*w:i+1);
+                if(area>=bestArea){bestArea=area;best=url;}
+            }
+            if(best!=null)return YouTubeArtworkUrl.upgrade(best);
+        }
         for(String key:new String[]{"musicThumbnailRenderer","thumbnail","thumbnailRenderer","croppedSquareThumbnailRenderer"}){String found=bestThumbnail(renderer.optJSONObject(key),depth+1);if(found!=null)return found;}return null;
+    }
+
+    static List<OnlineTrack> fetchRadioUpNext(Context c, String videoId) throws Exception {
+        if (videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) {
+            return Collections.emptyList();
+        }
+        JSONObject req = new JSONObject();
+        req.put("context", makeContext());
+        req.put("videoId", videoId);
+        req.put("playlistId", "RDAMVM" + videoId);
+        req.put("isAudioOnly", true);
+        req.put("enablePersistentPlaylistPanel", true);
+        req.put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL");
+        req.put("params", "wAEB");
+
+        JSONObject response = fetchJson(c, "next", req);
+        List<RadioTrack> parsed = parseRadioPanelJson(response, videoId);
+        List<OnlineTrack> result = new ArrayList<>(parsed.size());
+        for (RadioTrack item : parsed) {
+            if (item.thumbnailUrl != null && !item.thumbnailUrl.isEmpty()) {
+                OnlineAudio.rememberImage(item.videoId, item.thumbnailUrl);
+            }
+            Uri uri = Uri.parse("yangyoutube://watch/" + item.videoId);
+            result.add(new OnlineTrack(uri, item.title, item.artist, item.album, item.videoId, item.durationMs));
+        }
+        android.util.Log.i("V60YouTube", "RDAMVM radio for " + videoId + " -> " + result.size() + " tracks");
+        return result;
+    }
+
+    static final class RadioTrack {
+        final String videoId;
+        final String title;
+        final String artist;
+        final String album;
+        final String thumbnailUrl;
+        final long durationMs;
+
+        RadioTrack(String videoId, String title, String artist, String album, String thumbnailUrl, long durationMs) {
+            this.videoId = videoId;
+            this.title = title;
+            this.artist = artist;
+            this.album = album;
+            this.thumbnailUrl = thumbnailUrl;
+            this.durationMs = durationMs;
+        }
+    }
+
+    static List<RadioTrack> parseRadioPanelJson(JSONObject root, String seedVideoId) {
+        if (root == null) return Collections.emptyList();
+        List<RadioTrack> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (seedVideoId != null && !seedVideoId.isEmpty()) seen.add(seedVideoId);
+        collectRadioRenderers(root, seen, result);
+        return result;
+    }
+
+    private static void collectRadioRenderers(Object node, Set<String> seen, List<RadioTrack> result) {
+        if (result.size() >= 25 || node == null) return;
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            if (obj.has("playlistPanelVideoWrapperRenderer")) {
+                JSONObject wrapper = obj.optJSONObject("playlistPanelVideoWrapperRenderer");
+                if (wrapper != null) {
+                    JSONObject primary = wrapper.optJSONObject("primaryRenderer");
+                    if (primary != null) collectRadioRenderers(primary, seen, result);
+                }
+                return;
+            }
+            if (obj.has("playlistPanelVideoRenderer")) {
+                RadioTrack track = parseRadioRenderer(obj.optJSONObject("playlistPanelVideoRenderer"));
+                if (track != null && seen.add(track.videoId)) {
+                    result.add(track);
+                }
+                return;
+            }
+            for (Iterator<String> keys = obj.keys(); keys.hasNext() && result.size() < 25; ) {
+                String key = keys.next();
+                if ("counterpart".equals(key)) continue;
+                collectRadioRenderers(obj.opt(key), seen, result);
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int i = 0; i < array.length() && result.size() < 25; i++) {
+                collectRadioRenderers(array.opt(i), seen, result);
+            }
+        }
+    }
+
+    private static RadioTrack parseRadioRenderer(JSONObject renderer) {
+        if (renderer == null) return null;
+        String videoId = renderer.optString("videoId", "");
+        if (!videoId.matches("[A-Za-z0-9_-]{11}")) {
+            JSONObject nav = renderer.optJSONObject("navigationEndpoint");
+            JSONObject watch = nav != null ? nav.optJSONObject("watchEndpoint") : null;
+            if (watch != null) videoId = watch.optString("videoId", "");
+        }
+        if (!videoId.matches("[A-Za-z0-9_-]{11}")) return null;
+
+        String title = runsText(renderer.optJSONObject("title"));
+        if (title.isEmpty()) return null;
+
+        String longByline = runsText(renderer.optJSONObject("longBylineText"));
+        String shortByline = runsText(renderer.optJSONObject("shortBylineText"));
+        String rawByline = !longByline.isEmpty() ? longByline : shortByline;
+        String[] parts = rawByline.split("\\s*[•·]\\s*");
+        String artist = parts.length > 0 ? parts[0].trim() : "";
+        if (artist.isEmpty()) artist = "YouTube";
+        String album = "YouTube";
+        if (parts.length >= 2) {
+            String candidateAlbum = parts[1].trim();
+            if (!candidateAlbum.isEmpty() && !looksLikeMetaMetric(candidateAlbum)) {
+                album = candidateAlbum;
+            }
+        }
+
+        long durationMs = parseDuration(runsText(renderer.optJSONObject("lengthText")));
+        if (durationMs > 0 && durationMs < 30_000L) return null;
+
+        String thumb = bestThumbnail(renderer.optJSONObject("thumbnail"));
+        return new RadioTrack(videoId, title, artist, album, thumb, durationMs);
+    }
+
+    private static boolean looksLikeMetaMetric(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.matches("\\d{4}")) return true;
+        return lower.contains("visualizaciones")
+                || lower.contains("views")
+                || lower.contains("reproducciones")
+                || lower.contains("plays")
+                || lower.matches("\\d+:\\d{2}(:\\d{2})?");
     }
 
     private static long parseDuration(String text) {

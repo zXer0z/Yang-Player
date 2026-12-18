@@ -21,13 +21,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -42,7 +39,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -51,18 +47,8 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextOverflow
-import coil.compose.AsyncImage
 import com.yang.player.data.CloudPlaylistSummary
 import com.yang.player.data.CloudStreamQuality
-import com.yang.player.online.YouTubeDiscovery
-import com.yang.player.online.YouTubeSearchQueue
-import com.yang.player.online.YouTubeSearchType
-import com.yang.player.ui.components.YouTubeBrowseRow
-import com.yang.player.ui.components.YouTubeTabs
-import androidx.compose.material3.Switch
-import kotlinx.coroutines.CancellationException
 import com.yang.player.ui.theme.BackgroundDark
 import com.yang.player.ui.components.PlaylistPickerSheet
 import androidx.compose.ui.platform.LocalContext
@@ -73,7 +59,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,26 +70,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yang.player.model.Song
-import com.yang.player.online.OnlineCoordinator
-import com.yang.player.online.OnlineState
 import com.yang.player.ui.components.SongListItem
 import com.yang.player.ui.components.SongOptionsMenuModal
 import com.yang.player.ui.theme.LocalArtworkAccent
@@ -160,7 +139,6 @@ fun SongsLibraryScreen(
     onAudioSettings: () -> Unit = {},
     cloudDownloadName: (Song) -> String? = { null },
     onCloudDownload: (Song, android.net.Uri?) -> Unit = { _, _ -> },
-    onYouTubeDownload: (Song) -> Unit = {},
     isCloudMode: Boolean = false,
     isCloudRefreshing: Boolean = false,
     onCloudRefresh: () -> Unit = {},
@@ -172,37 +150,8 @@ fun SongsLibraryScreen(
     onAddToCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     onStartRadio: ((Song) -> Unit)? = null,
     sourceSelector: @Composable () -> Unit = {},
-    youtube: OnlineCoordinator? = null,
-    onYouTubeSearchSongSelected: (Song) -> Unit = {},
-    playbackError: String? = null,
-    onRetryPlayback: () -> Unit = {},
 ) {
-    val youtubeState = youtube?.state?.collectAsState()?.value
-    val youtubePreferences = youtube?.preferences?.collectAsState()?.value
-    val isYouTube = youtube != null
-    val showDiscovery = youtubeState != null && youtubeState.query.isBlank() &&
-        !youtubeState.showingResults && youtubeState.activePlaylist == null
-    var discoveryCategory by rememberSaveable { mutableStateOf(YouTubeDiscovery.VIDEOS) }
-    var discoveredSongs by remember(youtube, discoveryCategory) { mutableStateOf(emptyList<Song>()) }
-    var discoveryLoading by remember(youtube, discoveryCategory) { mutableStateOf(true) }
-    var discoveryFailed by remember(youtube, discoveryCategory) { mutableStateOf(false) }
-    var discoveryAttempt by remember(youtube, discoveryCategory) { mutableStateOf(0) }
-    LaunchedEffect(youtube, showDiscovery, discoveryCategory, discoveryAttempt) {
-        if (!showDiscovery) return@LaunchedEffect
-        discoveryLoading = true
-        discoveryFailed = false
-        try {
-            discoveredSongs = youtube.discover(discoveryCategory, refresh = discoveryAttempt > 0)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            discoveryFailed = true
-        } finally {
-            discoveryLoading = false
-        }
-    }
     val searchFocus = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(requestSearchFocus) {
         if (requestSearchFocus) {
@@ -235,15 +184,7 @@ fun SongsLibraryScreen(
             .apply()
     }
     fun indexLabel(song: Song) = when(sortKey) { "artist" -> song.artist; "album" -> song.album; else -> song.title }
-    var localQuery by rememberSaveable { mutableStateOf("") }
-    val searchQuery = youtubeState?.query ?: localQuery
-    var searchFocused by remember { mutableStateOf(false) }
-    fun submitYouTubeSearch(query: String) {
-        if (youtube == null || query.isBlank()) return
-        youtube.search(query)
-        keyboard?.hide()
-        focusManager.clearFocus()
-    }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedSongForOptions by remember { mutableStateOf<Song?>(null) }
     var pendingCloudDownload by remember { mutableStateOf<Song?>(null) }
     val downloadPicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -257,7 +198,6 @@ fun SongsLibraryScreen(
     val pullRefreshState = rememberPullToRefreshState()
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
     val accent = LocalArtworkAccent.current
 
     var activeLetter by remember { mutableStateOf<String?>(null) }
@@ -274,22 +214,7 @@ fun SongsLibraryScreen(
     val hasCustomOrder = effectiveSortKey != "title" || descending
 
     val favoriteIds = remember(favoriteSongs) { favoriteSongs.map { it.id }.toSet() }
-    var groupVersions by rememberSaveable { mutableStateOf(true) }
-    var openVersionGroups by remember(youtubeState?.resultTitle, youtubeState?.searchType, groupVersions) { mutableStateOf(emptySet<String>()) }
-    val musicSearch = youtubeState?.searchType == YouTubeSearchType.SONGS &&
-        youtubeState.showingResults && youtubeState.activePlaylist == null
-    val versionGroups = remember(youtubeState?.results, musicSearch, groupVersions) {
-        if (musicSearch && groupVersions) {
-            YouTubeSearchQueue.versionGroups(youtubeState?.results.orEmpty()).associateBy { it.first().id }
-        } else emptyMap()
-    }
-    val filteredSongs = if (youtubeState != null) {
-        when {
-            showDiscovery -> discoveredSongs.filter { youtubePreferences?.allows(it) != false }
-            versionGroups.isNotEmpty() -> versionGroups.values.map { it.first() }
-            else -> youtubeState.results
-        }
-    } else remember(songs, searchQuery, favoriteIds, onlyFavorites, onlyHiRes, effectiveOnlyDownloaded, downloadedCloudIds, effectiveSortKey, descending) {
+    val filteredSongs = remember(songs, searchQuery, favoriteIds, onlyFavorites, onlyHiRes, effectiveOnlyDownloaded, downloadedCloudIds, effectiveSortKey, descending) {
         val hasQuery = searchQuery.isNotBlank()
         val query = searchQuery.trim()
         val matching = if (!onlyFavorites && !onlyHiRes && !effectiveOnlyDownloaded && !hasQuery) {
@@ -326,30 +251,13 @@ fun SongsLibraryScreen(
             }
             if (descending) matching.sortedWith(comparator.reversed()) else matching.sortedWith(comparator)
     }
-    if (isYouTube) {
-        LaunchedEffect(youtubeState?.searching, youtubeState?.showingResults, youtubeState?.resultTitle) {
-            if (revealSongId == null && (youtubeState?.searching == true || youtubeState?.showingResults == false)) {
-                listState.scrollToItem(0)
-            }
-        }
-    } else {
-        LaunchedEffect(searchQuery, effectiveSortKey, descending, onlyFavorites, onlyHiRes, effectiveOnlyDownloaded) {
-            if (revealSongId == null) listState.scrollToItem(0)
-        }
+    LaunchedEffect(searchQuery, effectiveSortKey, descending, onlyFavorites, onlyHiRes, effectiveOnlyDownloaded) {
+        if (revealSongId == null) listState.scrollToItem(0)
     }
-    val headerRows = if (youtubeState == null) 0 else {
-        (if (searchFocused) youtubeState.suggestions.size else 0) +
-            (if (youtubeState.activePlaylist != null) 1 else 0) +
-            (if (youtubeState.correctedQuery.isNotBlank()) 1 else 0) +
-            (if (playbackError != null || youtubeState.searchError != null) 1 else 0) +
-            (if (youtubeState.searching) 1 else 0)
-    }
-    val waitingForSongs = isCloudRefreshing || youtubeState?.searching == true || (showDiscovery && discoveryLoading)
-    LaunchedEffect(revealSongId, filteredSongs, headerRows, waitingForSongs) {
-        if (revealSongId == null || waitingForSongs) return@LaunchedEffect
-        val songIndex = filteredSongs.indexOfFirst { it.id == revealSongId }
-        if (songIndex >= 0) {
-            val index = headerRows + songIndex
+    LaunchedEffect(revealSongId, filteredSongs, isCloudRefreshing) {
+        if (revealSongId == null || isCloudRefreshing) return@LaunchedEffect
+        val index = filteredSongs.indexOfFirst { it.id == revealSongId }
+        if (index >= 0) {
             val layout = listState.layoutInfo
             val alreadyVisible = layout.visibleItemsInfo.any {
                 it.index == index && it.offset >= layout.viewportStartOffset &&
@@ -404,13 +312,10 @@ fun SongsLibraryScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = when {
-                            youtubeState?.searching == true -> "Cargando resultados…"
-                            isYouTube && youtubeState?.showingResults == true ->
-                                "${filteredSongs.size + youtubeState.resultChannels.size + youtubeState.resultPlaylists.size} resultados"
-                            isYouTube -> "Búsqueda de YouTube"
-                            hasActiveFilter || searchQuery.isNotBlank() -> "${filteredSongs.size} de ${songs.size} canciones"
-                            else -> "${filteredSongs.size} canciones"
+                        text = if (hasActiveFilter || searchQuery.isNotBlank()) {
+                            "${filteredSongs.size} de ${songs.size} canciones"
+                        } else {
+                            "${filteredSongs.size} canciones"
                         },
                         color = TextMuted,
                         fontSize = 13.sp
@@ -421,29 +326,27 @@ fun SongsLibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!isYouTube) {
-                        IconButton(
-                            onClick = { listPanel = SongListPanel.SORT },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Sort,
-                                contentDescription = "Ordenar canciones",
-                                tint = if (hasCustomOrder) accent else TextMuted,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { listPanel = SongListPanel.OPTIONS },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FilterAlt,
-                                contentDescription = "Filtros y opciones de canciones",
-                                tint = if (hasActiveFilter) accent else TextMuted,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                    IconButton(
+                        onClick = { listPanel = SongListPanel.SORT },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = "Ordenar canciones",
+                            tint = if (hasCustomOrder) accent else TextMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { listPanel = SongListPanel.OPTIONS },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FilterAlt,
+                            contentDescription = "Filtros y opciones de canciones",
+                            tint = if (hasActiveFilter) accent else TextMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                     IconButton(
                         onClick = onAudioSettings,
@@ -478,34 +381,25 @@ fun SongsLibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (isYouTube) {
-                        IconButton(onClick = { submitYouTubeSearch(searchQuery) }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Search, "Buscar en YouTube", tint = accent, modifier = Modifier.size(18.dp))
-                        }
-                    } else {
-                        Icon(Icons.Default.Search, null, tint = TextMuted, modifier = Modifier.size(18.dp))
-                    }
+                    Icon(Icons.Default.Search, null, tint = TextMuted, modifier = Modifier.size(18.dp))
 
                     Spacer(modifier = Modifier.width(10.dp))
 
                     BasicTextField(
                         value = searchQuery,
-                        onValueChange = { if (youtube != null) youtube.changeQuery(it) else localQuery = it },
+                        onValueChange = { searchQuery = it },
                         textStyle = TextStyle(color = TextWhite, fontSize = 13.sp,
                             lineHeight = 18.sp, fontWeight = FontWeight.Normal),
                         cursorBrush = SolidColor(accent), singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = {
-                            if (isYouTube) submitYouTubeSearch(searchQuery) else keyboard?.hide()
+                            keyboard?.hide()
                         }),
-                        modifier = Modifier.weight(1f).focusRequester(searchFocus).onFocusChanged {
-                            if (it.isFocused && !searchFocused) youtube?.changeQuery(searchQuery)
-                            searchFocused = it.isFocused
-                        },
+                        modifier = Modifier.weight(1f).focusRequester(searchFocus),
                         decorationBox = { field ->
                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                                 if (searchQuery.isEmpty()) Text(
-                                    if (isYouTube) "Canción, artista o enlace de YouTube" else "Buscar canciones, artistas o álbumes",
+                                    "Buscar canciones, artistas o álbumes",
                                     color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
                                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 field()
@@ -520,51 +414,7 @@ fun SongsLibraryScreen(
                             tint = TextMuted,
                             modifier = Modifier
                                 .size(18.dp)
-                                .clickable { if (youtube != null) youtube.clearSearch() else localQuery = "" }
-                        )
-                    }
-                }
-            }
-
-            if (youtube != null && youtubeState != null && youtubeState.activePlaylist == null) {
-                Spacer(Modifier.height(10.dp))
-                YouTubeTabs(YouTubeSearchType.entries, youtubeState.searchType, YouTubeSearchType::label) {
-                    youtube.selectSearchType(it)
-                    if (youtubeState.query.isNotBlank()) {
-                        keyboard?.hide()
-                        focusManager.clearFocus()
-                    }
-                }
-                if (musicSearch) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Agrupar versiones", color = TextWhite, modifier = Modifier.weight(1f))
-                        Switch(checked = groupVersions, onCheckedChange = { groupVersions = it },
-                            colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = BackgroundDark))
-                    }
-                }
-            }
-            if (showDiscovery) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(YouTubeDiscovery.entries) { category ->
-                        val active = discoveryCategory == category
-                        FilterChip(
-                            selected = active,
-                            onClick = {
-                                discoveryCategory = category
-                                keyboard?.hide()
-                                focusManager.clearFocus()
-                                scope.launch { listState.scrollToItem(0) }
-                            },
-                            label = { Text(category.label) },
-                            shape = RoundedCornerShape(24.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = accent.copy(alpha = .18f),
-                                selectedLabelColor = accent,
-                                labelColor = TextMuted
-                            )
+                                .clickable { searchQuery = "" }
                         )
                     }
                 }
@@ -587,95 +437,30 @@ fun SongsLibraryScreen(
                             .fillMaxHeight(),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 185.dp)
                     ) {
-                        if (youtube != null && youtubeState != null) {
-                            youTubeSearchItems(youtubeState, searchFocused, playbackError, onRetryPlayback, youtube, ::submitYouTubeSearch)
-                            items(youtubeState.resultChannels, key = { "channel:${it.url}" }) { channel ->
-                                YouTubeBrowseRow(channel.name, "Canal", channel.image, { youtube.openChannel(channel) },
-                                    Modifier.padding(horizontal = 20.dp), circle = true)
-                            }
-                            items(youtubeState.resultPlaylists, key = { "playlist:${it.id}" }) { playlist ->
-                                YouTubeBrowseRow(playlist.title, playlist.subtitle, playlist.image, { youtube.openPlaylist(playlist) },
-                                    Modifier.padding(horizontal = 20.dp))
-                            }
-                            if (showDiscovery && discoveredSongs.isEmpty()) {
-                                item("youtube_discovery_status") {
-                                    Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        when {
-                                            discoveryLoading -> CircularProgressIndicator(Modifier.size(24.dp), color = accent)
-                                            discoveryFailed -> {
-                                                Text("No se pudieron cargar las sugerencias.", color = TextMuted)
-                                                TextButton(onClick = { discoveryAttempt++ }) { Text("Reintentar", color = accent) }
-                                            }
-                                            else -> Text("Esta categoría aún no tiene sugerencias.", color = TextMuted)
-                                        }
-                                    }
-                                }
-                            }
-                        } else if (filteredSongs.isEmpty() && !isCloudRefreshing) item {
+                        if (filteredSongs.isEmpty() && !isCloudRefreshing) item {
                             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("No hay canciones con estas opciones", color = TextMuted)
-                                TextButton(onClick = { localQuery = ""; onlyFavorites = false; onlyHiRes = false; onlyDownloaded = false; saveOptions() }) { Text("Mostrar todas", color = accent) }
+                                TextButton(onClick = { searchQuery = ""; onlyFavorites = false; onlyHiRes = false; onlyDownloaded = false; saveOptions() }) { Text("Mostrar todas", color = accent) }
                             }
                         }
                         itemsIndexed(
                             items = filteredSongs,
-                            key = { index, song -> if (youtubeState?.activePlaylist != null) "$index:${song.id}" else song.id },
+                            key = { _, song -> song.id },
                             contentType = { _, _ -> "song_row" }
                         ) { _, song ->
                             SongListItem(
                                 song = song,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = if (isYouTube) 8.dp else 20.dp, vertical = 3.dp),
+                                modifier = Modifier.animateItem().fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp),
                                 isPlayingThisSong = song.id == currentPlayingSongId,
                                 isPlaybackActive = isPlaying,
-                                onClick = {
-                                    if (youtubeState?.showingResults == true && youtubeState.activePlaylist == null) {
-                                        onYouTubeSearchSongSelected(song)
-                                    } else {
-                                        onSongSelected(song, filteredSongs)
-                                    }
-                                },
+                                onClick = { onSongSelected(song, filteredSongs) },
                                 onOptionsClick = { selectedSongForOptions = song }
                             )
-                            val variants = versionGroups[song.id].orEmpty().drop(1)
-                            if (variants.isNotEmpty()) {
-                                val expanded = song.id in openVersionGroups
-                                Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp)) {
-                                    TextButton(modifier = Modifier.padding(start = 48.dp), onClick = {
-                                        openVersionGroups = if (expanded) openVersionGroups - song.id else openVersionGroups + song.id
-                                    }) {
-                                        Text(if (expanded) "Ocultar versiones" else "Ver ${variants.size} ${if (variants.size == 1) "versión" else "versiones"}", color = accent)
-                                    }
-                                    if (expanded) variants.forEach { version ->
-                                        SongListItem(
-                                            song = version, isPlayingThisSong = version.id == currentPlayingSongId, isPlaybackActive = isPlaying,
-                                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, top = 3.dp, bottom = 3.dp),
-                                            onClick = { onYouTubeSearchSongSelected(version) }, onOptionsClick = { selectedSongForOptions = version }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (youtube != null && youtubeState != null && youtubeState.hasMoreResults) {
-                            item(key = "youtube_more") {
-                                Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    youtubeState.moreError?.let { Text(it, color = TextMuted) }
-                                    TextButton(enabled = !youtubeState.loadingMore, onClick = youtube::searchMore) {
-                                        Text(
-                                            when {
-                                                youtubeState.loadingMore -> "Cargando más…"
-                                                youtubeState.moreError != null -> "Reintentar"
-                                                else -> "Cargar más resultados"
-                                            },
-                                            color = accent
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
 
                     // Fast alphabet jump scrubber
-                    if (!isYouTube && searchQuery.isEmpty() && effectiveSortKey != "duration" && effectiveSortKey != "recent" && effectiveSortKey != "bpm" && !descending && filteredSongs.isNotEmpty()) {
+                    if (searchQuery.isEmpty() && effectiveSortKey != "duration" && effectiveSortKey != "recent" && effectiveSortKey != "bpm" && !descending && filteredSongs.isNotEmpty()) {
                         Box(
                             modifier = Modifier
                                 .padding(end = 4.dp, top = 8.dp, bottom = 190.dp)
@@ -906,7 +691,7 @@ fun SongsLibraryScreen(
             SongOptionsMenuModal(
                 song = song,
                 isFavorite = isFav,
-                onDownload = if (song.isOnline) ({ onYouTubeDownload(song) }) else cloudDownloadName(song)?.let { filename ->
+                onDownload = cloudDownloadName(song)?.let { filename ->
                     {
                         if (android.os.Build.VERSION.SDK_INT >= 29) onCloudDownload(song, null)
                         else {
@@ -926,78 +711,11 @@ fun SongsLibraryScreen(
                 onViewAlbum = { albumName ->
                     onViewAlbum(albumName)
                 },
-                watchLater = youtubePreferences?.watchLater?.any { it.id == song.id } == true,
-                onWatchLater = youtube?.let { it::toggleWatchLater },
                 onViewArtist = { artistName ->
                     onViewArtist(artistName)
                 }
             )
         }
-    }
-}
-
-private fun LazyListScope.youTubeSearchItems(
-    state: OnlineState,
-    focused: Boolean,
-    playbackError: String?,
-    onRetryPlayback: () -> Unit,
-    youtube: OnlineCoordinator,
-    onSubmit: (String) -> Unit
-) {
-    if (focused) {
-        items(state.suggestions, key = { "suggestion:$it" }) { suggestion ->
-            DropdownMenuItem(
-                text = { Text(suggestion, color = TextWhite) },
-                leadingIcon = { Icon(Icons.Default.Search, null, tint = LocalArtworkAccent.current) },
-                onClick = { onSubmit(suggestion) },
-                modifier = Modifier.padding(horizontal = 12.dp)
-            )
-        }
-    }
-    state.activePlaylist?.let { playlist ->
-        item(key = "youtube_playlist_title") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = youtube::clearSearch) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver a la búsqueda", tint = LocalArtworkAccent.current)
-                }
-                Text(playlist.title, color = TextWhite, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-    if (state.correctedQuery.isNotBlank()) {
-        item(key = "youtube_corrected_query") {
-            Text("Resultados para «${state.correctedQuery}»", color = TextMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
-        }
-    }
-    if (playbackError != null || state.searchError != null) {
-        item(key = "youtube_search_error") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-                if (state.searchError != null) {
-                    Text(state.searchError, color = TextMuted)
-                    TextButton(onClick = youtube::retrySearch) { Text("Reintentar búsqueda", color = LocalArtworkAccent.current) }
-                }
-                if (playbackError != null) {
-                    Text(playbackError, color = TextMuted)
-                    TextButton(onClick = onRetryPlayback) { Text("Reintentar reproducción", color = LocalArtworkAccent.current) }
-                }
-            }
-        }
-    }
-    when {
-        state.searching -> item(key = "youtube_searching") {
-            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), color = LocalArtworkAccent.current)
-            }
-        }
-        state.showingResults && state.results.isEmpty() && state.resultChannels.isEmpty() && state.resultPlaylists.isEmpty() &&
-            state.searchError == null && !state.hasMoreResults ->
-            item(key = "youtube_no_results") {
-                Text(
-                    if (state.activePlaylist != null) "Esta playlist está vacía" else "No se encontraron canciones en YouTube",
-                    color = TextMuted,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)
-                )
-            }
     }
 }
 

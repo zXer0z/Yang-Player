@@ -28,19 +28,34 @@ object OnlinePlayback {
     @Volatile private var videoCache: SimpleCache? = null
     private val warming = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, ArrayBlockingQueue(1), ThreadPoolExecutor.DiscardOldestPolicy())
     private fun cache(context: Context): SimpleCache = cache ?: synchronized(this) {
-        cache ?: SimpleCache(context.applicationContext.cacheDir.resolve("online_audio_v1"),
+        cache ?: SimpleCache(context.applicationContext.cacheDir.resolve("online_audio_v3"),
             LeastRecentlyUsedCacheEvictor(256L * 1024 * 1024), StandaloneDatabaseProvider(context.applicationContext))
             .also { cache = it }
     }
 
     private fun onlineFactory(context: Context): CacheDataSource.Factory {
         val http = DefaultHttpDataSource.Factory().setUserAgent(OnlineAudio.UA)
-            .setConnectTimeoutMs(12_000).setReadTimeoutMs(20_000)
-        val resolving = ResolvingDataSource.Factory(http) { spec ->
-            if (OnlineAudio.isOnline(spec.uri)) spec.withUri(Uri.parse(OnlineAudio.resolve(spec.uri).url)) else spec
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(12_000).setReadTimeoutMs(25_000)
+        val ranges = DataSource.Factory { YouTubeRangeDataSource(http.createDataSource()) }
+        val resolving = DataSource.Factory {
+            var reportedUri: Uri? = null
+            val delegate = ResolvingDataSource(ranges.createDataSource()) { spec ->
+                reportedUri = spec.uri
+                if (OnlineAudio.isOnline(spec.uri)) spec.withUri(Uri.parse(OnlineAudio.resolve(spec.uri).url)) else spec
+            }
+            object : DataSource by delegate {
+                // CacheDataSource must never persist the signed CDN URL as a permanent redirect.
+                override fun getUri(): Uri? = reportedUri ?: delegate.uri
+            }
         }
         return CacheDataSource.Factory().setCache(cache(context)).setUpstreamDataSourceFactory(resolving)
-            .setCacheKeyFactory { spec -> if (OnlineAudio.isOnline(spec.uri)) "yt:${spec.uri.lastPathSegment}" else spec.key ?: spec.uri.toString() }
+            .setCacheKeyFactory { spec ->
+                if (OnlineAudio.isOnline(spec.uri)) {
+                    val stream = Uri.parse(OnlineAudio.resolve(spec.uri).url)
+                    "yt:${spec.uri.lastPathSegment}:${stream.getQueryParameter("itag")}"
+                } else spec.key ?: spec.uri.toString()
+            }
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
@@ -58,7 +73,7 @@ object OnlinePlayback {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8_000)
             .setReadTimeoutMs(15_000)
-        // 2 MB ranged fragments let SimpleCache fetch chunked HTTP ranges, avoiding YouTube CDN single-stream throttling.
+        // Limit the size of each cache fragment written to disk.
         val sinkFactory = CacheDataSink.Factory()
             .setCache(storage)
             .setFragmentSize(2L * 1024 * 1024)
@@ -75,10 +90,18 @@ object OnlinePlayback {
             object : DataSource {
                 private var source: DataSource? = null
                 private var libraryUri: Uri? = null
+                private var openedSpec: DataSpec? = null
+                private var bytesRead = 0L
+                private var refreshAttempts = 0
                 private val listeners = mutableListOf<TransferListener>()
                 override fun addTransferListener(listener: TransferListener) { listeners.add(listener); source?.addTransferListener(listener) }
                 override fun open(spec: DataSpec): Long {
+                    openedSpec = spec
+                    bytesRead = 0
+                    refreshAttempts = 0
                     val online = OnlineAudio.isOnline(spec.uri)
+                    // Keep the stable identity when the extractor reopens the source after a seek.
+                    libraryUri = spec.uri.takeIf { online || it.scheme == ServerLibrary.SCHEME }
                     if (spec.uri.scheme == ServerLibrary.SCHEME) {
                         val ds = DefaultHttpDataSource.Factory()
                             .setConnectTimeoutMs(6_000).setReadTimeoutMs(15_000).createDataSource()
@@ -99,21 +122,41 @@ object OnlinePlayback {
                         create().open(spec)
                     }
                 }
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = checkNotNull(source).read(buffer, offset, length)
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    val count = try {
+                        checkNotNull(source).read(buffer, offset, length)
+                    } catch (error: IOException) {
+                        val spec = openedSpec ?: throw error
+                        val recoverableHttp = error is HttpDataSource.InvalidResponseCodeException && error.responseCode in listOf(403, 410)
+                        val recoverableEof = error is java.io.EOFException
+                        if (!OnlineAudio.isOnline(spec.uri) || refreshAttempts >= 3 || (!recoverableHttp && !recoverableEof)) throw error
+                        refreshAttempts++
+                        source?.close()
+                        OnlineAudio.invalidate(spec.uri)
+                        val resumed = onlineFactory(app).createDataSource()
+                        listeners.forEach(resumed::addTransferListener)
+                        source = resumed
+                        resumed.open(spec.subrange(bytesRead))
+                        resumed.read(buffer, offset, length)
+                    }
+                    if (count > 0) bytesRead += count
+                    return count
+                }
                 override fun getUri(): Uri? = libraryUri ?: source?.uri
                 override fun getResponseHeaders(): Map<String, List<String>> = source?.responseHeaders.orEmpty()
-                override fun close() { source?.close(); source = null; libraryUri = null }
+                override fun close() { source?.close(); source = null; libraryUri = null; openedSpec = null }
             }
         }
     }
 
-    fun prefetch(context: Context, uri: String) {
+    fun prefetch(context: Context, uri: String, maxBytes: Long = 128L * 1024) {
         if (!uri.startsWith("yangyoutube://")) return
+        val bytes = maxBytes.coerceAtLeast(64L * 1024)
         warming.execute {
             runCatching {
                 val source = onlineFactory(context).createDataSource()
                 try {
-                    CacheWriter(source, DataSpec.Builder().setUri(uri).setLength(128L * 1024).build(), ByteArray(16 * 1024), null).cache()
+                    CacheWriter(source, DataSpec.Builder().setUri(uri).setLength(bytes).build(), ByteArray(16 * 1024), null).cache()
                 } finally { source.close() }
             }
         }

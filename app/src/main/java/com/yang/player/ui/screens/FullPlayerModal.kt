@@ -20,6 +20,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -53,10 +54,14 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.media3.common.Player
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +79,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yang.player.audio.YinConnector
 import com.yang.player.audio.MusicSpectrum
+import com.yang.player.audio.formatShortBits
+import com.yang.player.audio.formatYinRate
+import com.yang.player.ui.components.QuickAudioSheet
 import com.yang.player.ui.components.YinVinylArtwork
 import com.yang.player.ui.components.YinBeatAtmosphere
 import com.yang.player.ui.components.PlayerBarShimmer
@@ -94,7 +102,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -114,14 +121,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import coil.size.Precision
 import com.yang.player.model.Song
 import com.yang.player.ui.components.YouTubeVideoPlayer
 import com.yang.player.ui.components.YouTubeVideoState
 import com.yang.player.ui.components.SongOptionsMenuModal
-import com.yang.player.ui.theme.SurfaceCard
 import com.yang.player.ui.theme.ArtworkPalette
 import com.yang.player.ui.theme.BackgroundDark
 import com.yang.player.ui.components.ArtworkBlurBackdrop
@@ -136,8 +139,12 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.absoluteValue
@@ -182,6 +189,7 @@ internal fun FullPlayerModal(
     cloudPlaylists: List<com.yang.player.data.CloudPlaylistSummary> = emptyList(),
     onCreateCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     onAddToCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
+    onOpenHiFi: () -> Unit = {},
 ) {
     if (song == null) return
 
@@ -189,11 +197,13 @@ internal fun FullPlayerModal(
     val coroutineScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showOptionsMenu by remember { mutableStateOf(false) }
+    var showAudioSheet by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
 
-    val yin by remember { YinConnector.get(context) }.state.collectAsState()
-    val yinConnected = yin.ready
+    val yinConnector = remember { YinConnector.get(context) }
+    val yin by yinConnector.state.collectAsState()
+    val yinConnected = yin.active || yin.ready
     val appearancePrefs = remember { com.yang.player.data.AppearancePreferences.get(context) }
     val appearanceConfig by appearancePrefs.config.collectAsState()
     val themeMode = appearanceConfig.themeMode
@@ -233,8 +243,8 @@ internal fun FullPlayerModal(
     }
 
     // Prepare stable queue and index for the pager
-    val effectiveQueue = remember(queue, song) {
-        if (queue.isNotEmpty()) queue else listOf(song)
+    val effectiveQueue = remember(queue, currentIndex, song) {
+        if (queue.getOrNull(currentIndex)?.id == song.id || queue.any { it.id == song.id }) queue else listOf(song)
     }
     val effectiveIndex = remember(effectiveQueue, currentIndex, song.id) {
         if (currentIndex in effectiveQueue.indices && effectiveQueue[currentIndex].id == song.id) {
@@ -248,9 +258,7 @@ internal fun FullPlayerModal(
     val isLoopable = effectiveQueue.size > 1
     val loopMultiplier = 1000
     val totalPages = if (isLoopable) effectiveQueue.size * loopMultiplier else 1
-    val initialPage = remember(effectiveQueue.size) {
-        if (isLoopable) (loopMultiplier / 2) * effectiveQueue.size + effectiveIndex else 0
-    }
+    val initialPage = if (isLoopable) (loopMultiplier / 2) * effectiveQueue.size + effectiveIndex else 0
 
     val pagerState = rememberPagerState(
         initialPage = initialPage,
@@ -260,54 +268,67 @@ internal fun FullPlayerModal(
     val latestIndex by rememberUpdatedState(effectiveIndex)
     val latestQueueSelect by rememberUpdatedState(onQueueSelect)
     val latestPaneOpen by rememberUpdatedState(showQueue || showLyrics)
-    var syncingArtwork by remember(pagerState) { mutableStateOf(false) }
+    val latestSongId by rememberUpdatedState(song.id)
+    var artworkDrag by remember(pagerState) { mutableStateOf<DragInteraction.Start?>(null) }
 
-    // Sync pager when song/index changes externally (e.g. from buttons or auto-next)
-    LaunchedEffect(effectiveIndex, song.id, effectiveQueue.size) {
-        if (isLoopable) {
-            val currentMod = pagerState.currentPage % effectiveQueue.size
-            if (currentMod != effectiveIndex && !pagerState.isScrollInProgress) {
-                var diff = (effectiveIndex - currentMod) % effectiveQueue.size
-                if (diff > effectiveQueue.size / 2) diff -= effectiveQueue.size
-                else if (diff < -effectiveQueue.size / 2) diff += effectiveQueue.size
-                val targetPage = pagerState.currentPage + diff
-                syncingArtwork = true
-                try {
-                    if (abs(diff) <= 2) {
-                        pagerState.animateScrollToPage(targetPage, animationSpec = tween(260, easing = FastOutSlowInEasing))
-                    } else {
-                        pagerState.scrollToPage(targetPage)
+    // Restored pages and programmatic scrolling cannot select a song.
+    LaunchedEffect(pagerState, isLoopable, effectiveQueue.size) {
+        if (!isLoopable) return@LaunchedEffect
+        var startingPage = 0
+        var startingIndex = 0
+        var startingSong = ""
+        try {
+            pagerState.interactionSource.interactions.collectLatest { interaction ->
+                when (interaction) {
+                    is DragInteraction.Start -> {
+                        startingPage = pagerState.settledPage
+                        startingIndex = latestIndex
+                        startingSong = latestSongId
+                        artworkDrag = interaction
                     }
-                } finally {
-                    syncingArtwork = false
+                    is DragInteraction.Stop -> if (artworkDrag === interaction.start) {
+                        withFrameNanos { }
+                        snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+                        val page = pagerState.settledPage
+                        val selectedIndex = page % effectiveQueue.size
+                        if (!latestPaneOpen && page != startingPage && latestIndex == startingIndex &&
+                            latestSongId == startingSong && selectedIndex != latestIndex
+                        ) {
+                            latestQueueSelect(selectedIndex)
+                        }
+                        artworkDrag = null
+                    }
+                    is DragInteraction.Cancel -> if (artworkDrag === interaction.start) artworkDrag = null
                 }
             }
+        } finally {
+            artworkDrag = null
         }
     }
 
-    // When the user swipes and the pager settles on a page, notify playback after scroll completely finishes
-    LaunchedEffect(pagerState, isLoopable, effectiveQueue.size) {
-        snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
-            .collect { (inProgress, currentPage) ->
-                if (!inProgress && isLoopable && !latestPaneOpen && !syncingArtwork) {
-                    val settledIndex = currentPage % effectiveQueue.size
-                    if (settledIndex != latestIndex && settledIndex in effectiveQueue.indices) {
-                        latestQueueSelect(settledIndex)
-                    }
-                }
-            }
+    LaunchedEffect(effectiveIndex, song.id, effectiveQueue.size, artworkDrag) {
+        if (!isLoopable || artworkDrag != null) return@LaunchedEffect
+        snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+        val page = pagerState.currentPage
+        var difference = effectiveIndex - page % effectiveQueue.size
+        if (difference > effectiveQueue.size / 2) difference -= effectiveQueue.size
+        else if (difference < -effectiveQueue.size / 2) difference += effectiveQueue.size
+        if (difference == 0) return@LaunchedEffect
+        val nearestPage = page + difference
+        if (nearestPage !in 0 until totalPages) {
+            pagerState.scrollToPage(initialPage)
+        } else if (abs(difference) <= 2) {
+            pagerState.animateScrollToPage(nearestPage, animationSpec = tween(260, easing = FastOutSlowInEasing))
+        } else {
+            pagerState.scrollToPage(nearestPage)
+        }
     }
 
     val handleNext = onNext
     val handlePrevious = onPrevious
     val haptic = LocalHapticFeedback.current
 
-    // Hardware volume control via AudioManager
-    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat().coerceAtLeast(1f) }
-    var currentVolume by remember {
-        mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) / maxVolume)
-    }
+    val mediaVolume = com.yang.player.ui.components.rememberMediaVolume()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -394,6 +415,7 @@ internal fun FullPlayerModal(
                         if (isLoopable) {
                             HorizontalPager(
                                 state = pagerState,
+                                userScrollEnabled = !showQueue && !showLyrics,
                                 key = { page -> "${effectiveQueue[page % effectiveQueue.size].id}_$page" },
                                 modifier = Modifier.fillMaxSize(),
                                 pageSpacing = 16.dp,
@@ -482,15 +504,41 @@ internal fun FullPlayerModal(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // 3. Smooth Pill Progress Bar (expands on scrub, no protruding thumb) + Timestamps
+                    val audioBadgeLabel = when {
+                        yin.dopActive -> {
+                            val dsd = if (yin.dsdRate == 5644800) "DSD128" else "DSD64"
+                            "YIN · $dsd DoP"
+                        }
+                        yinConnected && yin.dspBypass -> {
+                            val rate = formatYinRate(yin.rate)
+                            if (rate.isNotBlank()) "YIN · BYPASS · $rate" else "YIN · BYPASS"
+                        }
+                        yinConnected -> {
+                            val rate = formatYinRate(yin.rate)
+                            val bits = formatShortBits(yin.encoding)
+                            val fmt = listOf(bits, rate).filter { it.isNotBlank() }.joinToString("/")
+                            when {
+                                fmt.isNotBlank() -> "YIN · $fmt"
+                                yin.activePresetName.isNotBlank() -> "YIN · ${yin.activePresetName}"
+                                else -> "YIN · JamesDSP"
+                            }
+                        }
+                        else -> song.audioQualityBadge.ifBlank { "Audio" }
+                    }
+
+                    // 3. Smooth Pill Progress Bar + Tappable Audio Chain Pill + Timestamps
                     PlayerProgressBar(
                         progress = progress,
                         currentPositionMs = currentPositionMs,
                         playbackProgress = playbackProgress,
                         playbackPositionMs = playbackPositionMs,
                         durationMs = durationMs,
-                        audioQualityBadge = song.audioQualityBadge,
+                        audioBadgeLabel = audioBadgeLabel,
                         yinConnected = yinConnected,
+                        onAudioBadgeClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showAudioSheet = true
+                        },
                         accentColor = palette.accentColor,
                         onSeek = onSeek
                     )
@@ -581,7 +629,7 @@ internal fun FullPlayerModal(
                             modifier = Modifier.size(20.dp)
                         )
 
-                        var volFraction by remember(currentVolume) { mutableFloatStateOf(currentVolume) }
+                        val volFraction = mediaVolume.fraction
                         var isVolDragging by remember { mutableStateOf(false) }
                         val volBarHeight by animateDpAsState(
                             targetValue = if (isVolDragging) 11.dp else 6.dp,
@@ -594,29 +642,19 @@ internal fun FullPlayerModal(
                                 .weight(1f)
                                 .height(48.dp)
                                 .padding(horizontal = 12.dp)
-                                .pointerInput(maxVolume) {
+                                .pointerInput(mediaVolume) {
                                     detectTapGestures { offset ->
-                                        volFraction = (offset.x / size.width).coerceIn(0f, 1f)
-                                        audioManager.setStreamVolume(
-                                            AudioManager.STREAM_MUSIC,
-                                            (volFraction * maxVolume).toInt(),
-                                            0
-                                        )
+                                        if (size.width > 0) mediaVolume.setFraction(offset.x / size.width)
                                     }
                                 }
-                                .pointerInput(maxVolume) {
+                                .pointerInput(mediaVolume) {
                                     detectHorizontalDragGestures(
                                         onDragStart = { isVolDragging = true },
                                         onDragEnd = { isVolDragging = false },
                                         onDragCancel = { isVolDragging = false },
                                         onHorizontalDrag = { change, _ ->
                                             change.consume()
-                                            volFraction = (change.position.x / size.width).coerceIn(0f, 1f)
-                                            audioManager.setStreamVolume(
-                                                AudioManager.STREAM_MUSIC,
-                                                (volFraction * maxVolume).toInt(),
-                                                0
-                                            )
+                                            if (size.width > 0) mediaVolume.setFraction(change.position.x / size.width)
                                         }
                                     )
                                 },
@@ -651,27 +689,37 @@ internal fun FullPlayerModal(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // 6. Bottom Bar (omitting unused AirPlay/SharePlay pill from reference)
+                    // 6. Bottom Bar (Lyrics, Shuffle, Up Next, Repeat, Queue)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showLyrics = true
-                        }, modifier = Modifier.size(48.dp)) {
+                        }, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 imageVector = Icons.Outlined.ChatBubbleOutline,
                                 contentDescription = "Letras",
                                 tint = Color.White.copy(alpha = 0.65f),
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+
+                        IconButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onShuffle()
+                        }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = "Aleatorio",
+                                tint = if (isShuffle) palette.accentColor else Color.White.copy(alpha = 0.48f),
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
                         Column(
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
@@ -696,18 +744,30 @@ internal fun FullPlayerModal(
                             )
                         }
 
+                        IconButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRepeat()
+                        }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                contentDescription = "Repetir",
+                                tint = if (repeatMode != Player.REPEAT_MODE_OFF) palette.accentColor else Color.White.copy(alpha = 0.48f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showQueue = true
                             },
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                                 contentDescription = "Cola",
                                 tint = Color.White.copy(alpha = 0.65f),
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -715,6 +775,19 @@ internal fun FullPlayerModal(
                 )
             }
         }
+    }
+
+    if (showAudioSheet) {
+        QuickAudioSheet(
+            song = song,
+            yin = yin,
+            accent = themeAccent,
+            onSetYinBypass = yinConnector::setDspBypass,
+            onApplyYinPreset = yinConnector::applyPreset,
+            onOpenYinApp = { yinConnector.openYinControl(context) },
+            onOpenHiFi = onOpenHiFi,
+            onDismiss = { showAudioSheet = false }
+        )
     }
 
     if (showOptionsMenu) {
@@ -806,56 +879,6 @@ private fun CircleGlassButton(
 }
 
 @Composable
-private fun ArtworkCard(
-    song: Song?,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val artworkRequest = remember(song?.id, song?.artworkUri, song?.mediaUri) {
-        if (song != null) {
-            ImageRequest.Builder(context)
-                .data(song.artworkUri ?: song.mediaUri)
-                .size(700, 700)
-                .precision(Precision.INEXACT)
-                .allowHardware(true)
-                .crossfade(false)
-                .memoryCacheKey("artwork_${song.id}_${song.artworkUri ?: song.mediaUri}")
-                .diskCacheKey("artwork_${song.id}_${song.artworkUri ?: song.mediaUri}")
-                .build()
-        } else null
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(14.dp))
-            .background(SurfaceCard)
-            .border(
-                width = 0.5.dp,
-                color = Color.White.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(14.dp)
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.MusicNote,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.22f),
-            modifier = Modifier.size(72.dp)
-        )
-
-        if (artworkRequest != null && song != null) {
-            AsyncImage(
-                model = artworkRequest,
-                contentDescription = song.title,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        }
-    }
-}
-
-@Composable
 private fun TrackMetadataPager(
     effectiveQueue: List<Song>,
     isLoopable: Boolean,
@@ -918,8 +941,9 @@ private fun PlayerProgressBar(
     playbackProgress: StateFlow<Float>?,
     playbackPositionMs: StateFlow<Long>?,
     durationMs: Long,
-    audioQualityBadge: String,
+    audioBadgeLabel: String,
     yinConnected: Boolean,
+    onAudioBadgeClick: () -> Unit,
     accentColor: Color,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -1009,15 +1033,43 @@ private fun PlayerProgressBar(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )
-            Text(
-                text = audioQualityBadge,
+            Box(
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                textAlign = TextAlign.Center,
-                color = Color.White.copy(alpha = 0.68f),
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                contentAlignment = Alignment.Center
+            ) {
+                val pillShape = RoundedCornerShape(999.dp)
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(if (yinConnected) accentColor.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f))
+                        .border(
+                            0.75.dp,
+                            if (yinConnected) accentColor.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.14f),
+                            pillShape
+                        )
+                        .clickable { onAudioBadgeClick() }
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (yinConnected) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    Text(
+                        text = audioBadgeLabel,
+                        color = if (yinConnected) Color.White else Color.White.copy(alpha = 0.78f),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             Text(
                 text = String.format("-%d:%02d", remSec / 60, remSec % 60),
                 color = Color.White.copy(alpha = 0.55f),

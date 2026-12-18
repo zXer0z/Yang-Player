@@ -6,14 +6,17 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.yang.player.online.OnlinePlayback
 import com.yang.player.audio.AudioEngineStore
@@ -28,15 +31,18 @@ import com.yang.player.R
 
 @UnstableApi
 class YangAudioService : MediaSessionService() {
+    private var sessionArtwork: SessionArtworkPublisher? = null
 
     private var player: ExoPlayer? = null
+    private var crossfadeEngine: YangCrossfadeEngine? = null
+    private var forwardingPlayer: YangDopForwardingPlayer? = null
     private var mediaSession: MediaSession? = null
     private lateinit var checkpoint: PlaybackSessionStore
     private var listeningTracker: ServiceListeningTracker? = null
     private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val savePosition = object : Runnable {
         override fun run() {
-            player?.let { if (it.isPlaying) checkpoint.savePosition(it) }
+            forwardingPlayer?.let { if (it.isPlaying) checkpoint.savePosition(it) }
             checkpointHandler.postDelayed(this, 3000)
         }
     }
@@ -55,23 +61,41 @@ class YangAudioService : MediaSessionService() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        // 2. Build ExoPlayer using YangRenderersFactory (FFmpeg preferred + 32-bit float audio sink)
-        val renderersFactory = YangRenderersFactory(this)
+        // 2. Build ExoPlayer using YangRenderersFactory (shared PCM crossfade mixer + Yin/Yang DSP)
+        val crossfadeMixer = com.yang.player.audio.YangCrossfadeMixer()
+        val renderersFactory = YangRenderersFactory(this, crossfadeMixer)
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 50_000, 1_000, 2_500)
+                .build())
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(OnlinePlayback.factory(this)))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+        exoPlayer.trackSelectionParameters = TrackSelectionParameters.Builder(this)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
 
+        val audioEngine = AudioEngineStore.get(this)
+        val crossfade = YangCrossfadeEngine(this, exoPlayer, crossfadeMixer) { item ->
+            forwardingPlayer?.isDsdItem(item) == true
+        }
+        val dopPlayer = YangDopForwardingPlayer(this, exoPlayer, crossfade) { source ->
+            val codec = source.getString("sourceCodec", "DSD")
+            val dsdRate = source.getInt("sourceRate", 5644800)
+            audioEngine.decoder("Yin DoP")
+            audioEngine.source("audio/$codec", dsdRate * 2)
+        }
         player = exoPlayer
+        crossfadeEngine = crossfade
+        forwardingPlayer = dopPlayer
         YinConnector.get(this).setMediaButtonHandler { key ->
             when (key) {
-                KeyEvent.KEYCODE_MEDIA_PLAY -> exoPlayer.play()
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> exoPlayer.pause()
-                KeyEvent.KEYCODE_MEDIA_STOP -> exoPlayer.stop()
-                KeyEvent.KEYCODE_MEDIA_NEXT -> exoPlayer.seekToNextMediaItem()
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> exoPlayer.seekToPreviousMediaItem()
+                KeyEvent.KEYCODE_MEDIA_PLAY -> dopPlayer.play()
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> dopPlayer.pause()
+                KeyEvent.KEYCODE_MEDIA_STOP -> dopPlayer.stop()
+                KeyEvent.KEYCODE_MEDIA_NEXT -> dopPlayer.seekToNextMediaItem()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> dopPlayer.seekToPreviousMediaItem()
             }
         }
         checkpoint = PlaybackSessionStore(this)
@@ -83,9 +107,8 @@ class YangAudioService : MediaSessionService() {
             exoPlayer.shuffleModeEnabled = saved.shuffle
             exoPlayer.playWhenReady = false
         }
-        listeningTracker = ServiceListeningTracker(this, exoPlayer)
-        SleepTimerStore.attach(exoPlayer)
-        val audioEngine = AudioEngineStore.get(this)
+        listeningTracker = ServiceListeningTracker(this, dopPlayer)
+        SleepTimerStore.attach(dopPlayer, exoPlayer)
         exoPlayer.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) { audioEngine.decoder(decoderName) }
             override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?) {
@@ -117,14 +140,20 @@ class YangAudioService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        // 4. Initialize MediaSession
-        mediaSession = MediaSession.Builder(this, exoPlayer)
+        // 4. Initialize MediaSession (intercepting DSD items for native Yin DoP)
+        mediaSession = MediaSession.Builder(this, dopPlayer)
             .setSessionActivity(pendingIntent)
             .setCallback(MediaSessionCallback())
             .build()
 
         // 5. Save the playback checkpoint
-        exoPlayer.addListener(object : Player.Listener {
+        dopPlayer.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && dopPlayer.currentMediaItem != null) {
+                    Log.i("YangPlayback", "Paused: reason=$reason state=${dopPlayer.playbackState}")
+                }
+            }
+
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
                     checkpoint.saveQueue(player)
@@ -134,6 +163,7 @@ class YangAudioService : MediaSessionService() {
             }
 
         })
+        sessionArtwork = SessionArtworkPublisher(this, dopPlayer)
         checkpointHandler.postDelayed(savePosition, 3000)
     }
 
@@ -142,15 +172,21 @@ class YangAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        sessionArtwork?.close(); sessionArtwork = null
         YinConnector.get(this).setMediaButtonHandler(null)
         checkpointHandler.removeCallbacks(savePosition)
         listeningTracker?.close(); listeningTracker = null
-        player?.let { SleepTimerStore.detach(it); checkpoint.saveQueue(it) }
+        forwardingPlayer?.let { SleepTimerStore.detach(it); checkpoint.saveQueue(it) }
         mediaSession?.run {
+            crossfadeEngine?.release()
+            crossfadeEngine = null
             player.release()
             release()
             mediaSession = null
         }
+        crossfadeEngine?.release()
+        crossfadeEngine = null
+        forwardingPlayer = null
         player = null
         super.onDestroy()
     }

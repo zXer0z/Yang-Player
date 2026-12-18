@@ -4,12 +4,22 @@ import android.content.Context
 import com.yang.player.model.Song
 import com.yang.player.model.AudioFormat
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
 data class LocalPlaylist(val id: String, val name: String, val songs: List<Song>)
+
+internal fun List<LocalPlaylist>.withoutLegacyMixTracks(): List<LocalPlaylist> = mapNotNull { playlist ->
+    val playableSongs = playlist.songs.filterNot { it.mediaUri.startsWith("yangmix:", ignoreCase = true) }
+    when {
+        playableSongs.size == playlist.songs.size -> playlist
+        playableSongs.isEmpty() -> null
+        else -> playlist.copy(songs = playableSongs)
+    }
+}
 
 /** Local lists retain song snapshots, including online URIs; never alter audio files. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -17,7 +27,8 @@ class PlaylistStore private constructor(context: Context) {
     private val completion = OnlineMetadata.get(context)
     private val prefs=context.getSharedPreferences("local_playlists",Context.MODE_PRIVATE)
     private val state=MutableStateFlow(read())
-    val playlists=state.asStateFlow()
+    // Keep legacy mix references in storage, but leave them out of playable lists.
+    val playlists = state.map { it.withoutLegacyMixTracks() }.distinctUntilChanged()
     private fun read(): List<LocalPlaylist> = runCatching {
         val a=JSONArray(prefs.getString("lists","[]"));(0 until a.length()).mapNotNull { i -> runCatching {
             val j=a.getJSONObject(i);val tracks=j.getJSONArray("songs")

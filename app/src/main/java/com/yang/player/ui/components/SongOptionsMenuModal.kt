@@ -299,7 +299,7 @@ fun SongOptionsMenuModal(
                         )
                     }
 
-                    if (!song.isOnline && !isCloud) {
+                    if (!isCloud) {
                         OptionItem(
                             icon = Icons.Default.Edit,
                             label = "Editar etiquetas y carátula",

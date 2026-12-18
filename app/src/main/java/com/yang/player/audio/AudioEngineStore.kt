@@ -19,6 +19,14 @@ enum class AudioRoute(val label: String, val ceiling: Int) { SPEAKER("Altavoz", 
 fun pcmName(encoding: Int) = when (encoding) { 2 -> "PCM 16 bits"; 21 -> "PCM 24 bits"; 22 -> "PCM 32 bits"; 4 -> "Float 32 bits"; else -> "Sin datos" }
 data class EqBand(val hz: Float, val gain: Float = 0f, val q: Float = 1.4f)
 val defaultBands = listOf(31f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f).map(::EqBand)
+data class StandaloneEqPreset(val label: String, val gains: List<Float>)
+val standaloneEqPresets = listOf(
+    StandaloneEqPreset("Plano", List(10) { 0f }),
+    StandaloneEqPreset("Bajos", listOf(4f, 3.5f, 2f, 0f, -1f, -1f, 0f, 0f, 1f, 1f)),
+    StandaloneEqPreset("Voces", listOf(-2f, -1.5f, -0.5f, 0f, 2f, 3.5f, 3f, 1f, 0f, 0f)),
+    StandaloneEqPreset("Agudos", listOf(-1f, -1f, 0f, 0f, 0f, 1f, 2f, 3.5f, 4f, 4.5f)),
+    StandaloneEqPreset("Acústico", listOf(3f, 2f, 1f, 0f, 0f, 1f, 2f, 2.5f, 3f, 2f))
+)
 data class EngineProfile(val route: AudioRoute, val backend: OutputBackend = if (route == AudioRoute.WIRED || route == AudioRoute.USB) OutputBackend.HI_RES else OutputBackend.AUDIO_TRACK,
     val rate: Int = route.ceiling, val encoding: Int = when(route) { AudioRoute.SPEAKER -> 2; AudioRoute.BLUETOOTH -> 21; else -> 4 },
     val bufferMs: Int = 200, val eq: Boolean = false, val preamp: Float = 0f, val headroom: Boolean = true, val limiter: Boolean = true, val bands: List<EqBand> = defaultBands,
@@ -36,6 +44,10 @@ data class EngineTelemetry(val backend: String = "Sin reproducción", val device
 class AudioEngineStore private constructor(context: Context) {
     private val preferences = context.getSharedPreferences("yang_audio_engine_v1", Context.MODE_PRIVATE)
     private val manager = context.getSystemService(AudioManager::class.java)
+    private val mediaAttributes = android.media.AudioAttributes.Builder()
+        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
     private val _profiles = MutableStateFlow(AudioRoute.entries.associateWith(::load))
     val profiles = _profiles.asStateFlow()
     private val _route = MutableStateFlow(routeOf(predictedDevice()))
@@ -43,21 +55,34 @@ class AudioEngineStore private constructor(context: Context) {
     private val _telemetry = MutableStateFlow(EngineTelemetry())
     val telemetry = _telemetry.asStateFlow()
     @Volatile var revision = 0L; private set
+    @Volatile var routingRevision = 0L; private set
+    private var outputPorts = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.id to it.type }.toSet()
+    private val routeHandler = Handler(Looper.getMainLooper())
+    private val settleRoute = Runnable { refreshRoute() }
+    private fun devicesChanged() {
+        refreshRoute()
+        routeHandler.removeCallbacks(settleRoute)
+        routeHandler.postDelayed(settleRoute, 750L)
+    }
     init {
         manager.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                 android.util.Log.i("YangAudio", "Audio devices added: ${addedDevices.joinToString { "${it.productName}(type=${it.type})" }}")
-                refreshRoute()
+                devicesChanged()
             }
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
                 android.util.Log.i("YangAudio", "Audio devices removed: ${removedDevices.joinToString { "${it.productName}(type=${it.type})" }}")
-                refreshRoute()
+                devicesChanged()
             }
         }, Handler(Looper.getMainLooper()))
     }
     fun predictedDevice(): AudioDeviceInfo? {
-        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        // Prioritize physically connected peripherals (USB DAC > Wired Jack > Bluetooth)
+        if (Build.VERSION.SDK_INT >= 33) runCatching {
+            manager.getAudioDevicesForAttributes(mediaAttributes).firstOrNull(::isMediaOutput)
+        }.getOrNull()?.let { return it }
+
+        // Older releases expose connected ports, including the headset's separate call port.
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter(::isMediaOutput)
         val peripheral = outputs.filter { routeOf(it) != AudioRoute.SPEAKER }.maxByOrNull {
             when (routeOf(it)) {
                 AudioRoute.USB -> 4
@@ -67,23 +92,19 @@ class AudioEngineStore private constructor(context: Context) {
             }
         }
         if (peripheral != null) return peripheral
-
-        // Anticipatory routing on Android 13+
-        if (Build.VERSION.SDK_INT >= 33) runCatching {
-            manager.getAudioDevicesForAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            ).firstOrNull()
-        }.getOrNull()?.let { return it }
-
-        // Fallback to built-in speaker
         return outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.firstOrNull()
     }
+
+    internal fun outputDevice(id: Int): AudioDeviceInfo? = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        .firstOrNull { it.id == id }
     @Synchronized fun refreshRoute() {
         val current = predictedDevice()
         val newRoute = routeOf(current)
+        val ports = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.id to it.type }.toSet()
+        if (ports != outputPorts || _route.value != newRoute) {
+            outputPorts = ports
+            routingRevision++
+        }
         if (_route.value != newRoute) {
             android.util.Log.i("YangAudio", "Route changed: ${_route.value} -> $newRoute (${current?.productName})")
             _route.value = newRoute
@@ -121,6 +142,8 @@ class AudioEngineStore private constructor(context: Context) {
     companion object {
         @Volatile private var instance: AudioEngineStore? = null
         fun get(context: Context) = instance ?: synchronized(this) { instance ?: AudioEngineStore(context.applicationContext).also { instance = it } }
+        internal fun isMediaOutput(device: AudioDeviceInfo): Boolean =
+            device.isSink && device.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO && device.type != AudioDeviceInfo.TYPE_TELEPHONY
         fun routeOf(device: AudioDeviceInfo?): AudioRoute = when(device?.type) {
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_LINE_ANALOG,
             AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE -> AudioRoute.WIRED

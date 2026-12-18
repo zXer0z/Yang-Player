@@ -3,6 +3,7 @@ package com.yang.player.data
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.MediaStore
 import com.yang.player.model.AudioFormat
 import com.yang.player.model.Song
@@ -214,6 +215,45 @@ class AudioScanner(private val context: Context) {
         }
 
         metadata.save()
+        scanLocalDsdFallback(songsList)
         songsList
+    }
+
+    private fun scanLocalDsdFallback(songsList: MutableList<Song>) {
+        val seenPaths = songsList.mapNotNull { it.dataPath.takeIf(String::isNotBlank)?.lowercase() }.toMutableSet()
+        val roots = listOfNotNull(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+        )
+        for (root in roots) {
+            if (!root.exists() || !root.isDirectory) continue
+            root.walkTopDown().maxDepth(4).forEach { file ->
+                if (!file.isFile) return@forEach
+                val ext = file.extension.lowercase()
+                if (ext != "dsf" && ext != "dff") return@forEach
+                val key = file.absolutePath.lowercase()
+                if (!seenPaths.add(key)) return@forEach
+                val uri = Uri.fromFile(file)
+                val info = DsdHeaderParser.parse(context, uri) ?: return@forEach
+                if (info.durationMs <= 0) return@forEach
+                songsList.add(
+                    Song(
+                        id = "dsd:" + file.absolutePath.hashCode(),
+                        title = info.title ?: file.nameWithoutExtension,
+                        artist = info.artist ?: "Desconocido",
+                        album = info.album ?: "Álbum desconocido",
+                        durationMs = info.durationMs,
+                        mediaUri = uri.toString(),
+                        artworkUri = null,
+                        dataPath = file.absolutePath,
+                        format = AudioFormat.DSD,
+                        sampleRateHz = info.dsdRateHz,
+                        bitDepth = 1,
+                        isHiRes = true,
+                        dateAdded = file.lastModified()
+                    )
+                )
+            }
+        }
     }
 }

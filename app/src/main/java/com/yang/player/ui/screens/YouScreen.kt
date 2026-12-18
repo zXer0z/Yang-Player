@@ -44,7 +44,6 @@ import com.yang.player.ui.viewmodel.PlayerViewModel
 @Composable
 fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () -> Unit, onRescan: () -> Unit, onCheckUpdates: () -> Unit = {}) {
     val account by viewModel.online.account.collectAsState()
-    val cloudMode by viewModel.cloudMode.collectAsState()
     val youtubeVideoEnabled by viewModel.youtubeVideoEnabled.collectAsState()
     val songs by viewModel.allSongs.collectAsState()
     val albums by viewModel.albums.collectAsState()
@@ -138,28 +137,6 @@ fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () 
                     }
                     YouSection("Ajustes")
                     Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = 0.035f))) {
-                        YouActionRow(
-                            icon = Icons.Rounded.Cloud,
-                            title = "Usar biblioteca del servidor",
-                            subtitle = "Escucha tu música desde Navidrome",
-                            modifier = Modifier.toggleable(
-                                value = cloudMode,
-                                role = Role.Switch,
-                                onValueChange = viewModel::setCloudMode
-                            )
-                        ) {
-                            Switch(
-                                checked = cloudMode,
-                                onCheckedChange = null,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = accent.copy(alpha = 0.85f),
-                                    uncheckedThumbColor = Color.White.copy(alpha = 0.6f),
-                                    uncheckedTrackColor = Color.White.copy(alpha = 0.10f),
-                                    uncheckedBorderColor = Color.White.copy(alpha = 0.18f)
-                                )
-                            )
-                        }
                         YouAction(Icons.Rounded.Storage, "Conexión a servidor", "Usa tu propio servidor con Navidrome") { page = "server_library" }
                         YouAction(Icons.Rounded.SystemUpdate, "Buscar actualizaciones", "Consulta las versiones publicadas en GitHub", onClick = onCheckUpdates)
                         YouActionRow(

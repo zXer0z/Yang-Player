@@ -83,14 +83,14 @@ internal object YouTubeCatalog {
         val info = OnlineAudio.info(Uri.parse(song.mediaUri))
         return YouTubeChannel(
             trustedUrl(info.uploaderUrl) ?: throw IOException("No se pudo encontrar el canal de este video."),
-            info.uploaderName.orEmpty().ifBlank { song.artist }, info.uploaderAvatars.firstOrNull()?.url
+            info.uploaderName.orEmpty().ifBlank { song.artist }, YouTubeArtworkUrl.bestFromImages(info.uploaderAvatars)
         )
     }
 
     fun channel(channel: YouTubeChannel): ChannelContent {
         OnlineAudio.init()
         val info = ChannelInfo.getInfo(service(), channel.url)
-        val resolved = YouTubeChannel(trustedUrl(info.url) ?: channel.url, info.name, info.avatars.firstOrNull()?.url ?: channel.image)
+        val resolved = YouTubeChannel(trustedUrl(info.url) ?: channel.url, info.name, YouTubeArtworkUrl.bestFromImages(info.avatars) ?: channel.image)
         return ChannelContent(resolved, info.tabs)
     }
 
@@ -131,11 +131,11 @@ internal object YouTubeCatalog {
         if (items.isEmpty() && errors.isNotEmpty()) throw IOException("No se pudo cargar el catálogo de YouTube.", errors.first())
         val videos = items.filterIsInstance<StreamInfoItem>().mapNotNull(::song)
         val channels = items.filterIsInstance<ChannelInfoItem>().mapNotNull { item ->
-            trustedUrl(item.url)?.let { YouTubeChannel(it, item.name, item.thumbnails.firstOrNull()?.url) }
+            trustedUrl(item.url)?.let { YouTubeChannel(it, item.name, YouTubeArtworkUrl.bestFromImages(item.thumbnails)) }
         }
         val playlists = items.filterIsInstance<PlaylistInfoItem>().mapNotNull { item ->
             trustedUrl(item.url)?.let { url ->
-                OnlinePlaylist(Uri.parse(url).getQueryParameter("list") ?: url, item.name, item.uploaderName.orEmpty(), item.thumbnails.firstOrNull()?.url, url)
+                OnlinePlaylist(Uri.parse(url).getQueryParameter("list") ?: url, item.name, item.uploaderName.orEmpty(), YouTubeArtworkUrl.bestFromImages(item.thumbnails), url)
             }
         }
         return Results(videos, channels, playlists, corrected, next?.takeIf(Page::isValid))
@@ -147,7 +147,7 @@ internal object YouTubeCatalog {
         val id = (url.getQueryParameter("v") ?: url.lastPathSegment)
             ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) } ?: return null
         return Song("yt:$id", item.name, item.uploaderName.orEmpty(), "YouTube", item.duration.coerceAtLeast(0) * 1_000L,
-            "yangyoutube://watch/$id", item.thumbnails.firstOrNull()?.url?.takeIf { it.startsWith("https://") },
+            "yangyoutube://watch/$id", YouTubeArtworkUrl.bestFromImages(item.thumbnails),
             format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0, dateAdded = item.uploadDate?.instant?.toEpochMilli() ?: 0L)
     }
 

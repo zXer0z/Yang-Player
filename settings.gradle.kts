@@ -22,5 +22,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "YANG-PLAYER"
 include(":app")
-
+val yinControlDir = file("../MP3_player/yin-control")
+if (yinControlDir.isDirectory) {
+    include(":yin-control")
+    project(":yin-control").projectDir = yinControlDir
+}
 

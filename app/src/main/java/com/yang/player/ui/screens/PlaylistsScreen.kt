@@ -70,7 +70,7 @@ fun PlaylistsScreen(
     val haptic = LocalHapticFeedback.current
     val accent = LocalArtworkAccent.current
     val store = remember { PlaylistStore.get(context) }
-    val userPlaylistsRaw by store.playlists.collectAsState()
+    val userPlaylistsRaw by store.playlists.collectAsState(initial = emptyList())
 
     // Map song instances from current library for real-time metadata & cover updates
     val libraryMap = remember(songs) { songs.associateBy { it.id } }

@@ -1,9 +1,16 @@
 package com.yang.player
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -33,7 +40,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawWithContent
@@ -73,6 +79,8 @@ import com.yang.player.ui.screens.DownloadsScreen
 import com.yang.player.ui.screens.HiFiAudioScreen
 import com.yang.player.ui.screens.HomeScreen
 import com.yang.player.ui.screens.YouTubeHomeScreen
+import com.yang.player.ui.screens.YouTubeSearchScreen
+import com.yang.player.ui.components.enterMotion
 import com.yang.player.ui.screens.YouScreen
 import com.yang.player.ui.screens.SongsLibraryScreen
 import com.yang.player.ui.theme.BackgroundDark
@@ -94,6 +102,30 @@ class MainActivity : ComponentActivity() {
     private val viewModel: PlayerViewModel by viewModels()
     private var inVideoPictureInPicture by mutableStateOf(false)
     private val supportsVideoPictureInPicture by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) }
+    private enum class VideoPipAction(val intentAction: String) {
+        AUDIO_ONLY("com.yang.player.action.PIP_AUDIO_ONLY"),
+        PREVIOUS("com.yang.player.action.PIP_PREVIOUS"),
+        PLAY_PAUSE("com.yang.player.action.PIP_PLAY_PAUSE"),
+        NEXT("com.yang.player.action.PIP_NEXT")
+    }
+
+    private val videoPipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!isInPictureInPictureMode) return
+            when (intent.action) {
+                VideoPipAction.AUDIO_ONLY.intentAction -> finish()
+                VideoPipAction.PREVIOUS.intentAction -> viewModel.previous()
+                VideoPipAction.PLAY_PAUSE.intentAction -> viewModel.togglePlayPause()
+                VideoPipAction.NEXT.intentAction -> viewModel.next()
+            }
+        }
+    }
+    private fun videoPipAction(action: VideoPipAction, icon: Int, title: String, description: String = title): RemoteAction {
+        val intent = PendingIntent.getBroadcast(
+            this, 0, Intent(action.intentAction).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE
+        )
+        return RemoteAction(Icon.createWithResource(this, icon), title, description, intent)
+    }
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -107,6 +139,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        if (supportsVideoPictureInPicture) ContextCompat.registerReceiver(
+            this, videoPipReceiver, IntentFilter().apply { VideoPipAction.entries.forEach { addAction(it.intentAction) } },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         enableEdgeToEdge()
         checkPermissions()
 
@@ -171,13 +208,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.refreshPlaybackState()
         viewModel.refreshHomeRecommendations()
     }
 
-    private fun pictureInPictureParams(automatic: Boolean) =
-        PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).apply {
+    override fun onDestroy() {
+        if (supportsVideoPictureInPicture) unregisterReceiver(videoPipReceiver)
+        super.onDestroy()
+    }
+
+    private fun pictureInPictureParams(automatic: Boolean): PictureInPictureParams {
+        val playing = viewModel.playerState.value.isPlaying
+        val audioOnly = videoPipAction(
+            VideoPipAction.AUDIO_ONLY, R.drawable.ic_pip_audio_only, "Solo audio",
+            "Cerrar la ventana de video y seguir escuchando"
+        )
+        val actions = buildList {
+            if (maxNumPictureInPictureActions >= 4) add(audioOnly)
+            add(videoPipAction(VideoPipAction.PREVIOUS, android.R.drawable.ic_media_previous, "Anterior"))
+            add(if (playing) videoPipAction(VideoPipAction.PLAY_PAUSE, android.R.drawable.ic_media_pause, "Pausar")
+                else videoPipAction(VideoPipAction.PLAY_PAUSE, android.R.drawable.ic_media_play, "Reproducir"))
+            add(videoPipAction(VideoPipAction.NEXT, android.R.drawable.ic_media_next, "Siguiente"))
+        }
+        return PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).apply {
+            setActions(actions)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setCloseAction(audioOnly)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setAutoEnterEnabled(automatic)
         }.build()
+    }
 
     private fun openVideoPictureInPicture() {
         if (!supportsVideoPictureInPicture || isInPictureInPictureMode) return
@@ -187,7 +245,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setVideoAutoPictureInPicture(enabled: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsVideoPictureInPicture) {
+        if (supportsVideoPictureInPicture) {
             runCatching { setPictureInPictureParams(pictureInPictureParams(enabled)) }
         }
     }
@@ -257,17 +315,13 @@ private fun YangPlayerContent(
     val youtubeChannel by viewModel.online.channel.collectAsState()
     val currentVideoSong = playerState.currentSong?.takeIf { youtubeVideoEnabled && it.isOnline }
     val allowAutoPip = isFullPlayerVisible && currentVideoSong != null && playerState.isPlaying
-    LaunchedEffect(allowAutoPip) { onAutoPictureInPicture(allowAutoPip) }
-    var videoOpened by remember(currentVideoSong?.mediaUri, playerState.currentIndex) { mutableStateOf(false) }
-    if (isFullPlayerVisible && currentVideoSong != null) {
-        SideEffect { videoOpened = true }
-    }
-    val video = if (currentVideoSong != null && (isFullPlayerVisible || videoOpened)) {
+    LaunchedEffect(allowAutoPip, playerState.isPlaying) { onAutoPictureInPicture(allowAutoPip) }
+    val preparedVideo = if (currentVideoSong != null) {
         rememberYouTubeVideo(
-            currentVideoSong, playerState.currentIndex, isFullPlayerVisible,
-            viewModel::videoClock, viewModel::holdAudioForVideo
+            currentVideoSong, playerState.currentIndex, isFullPlayerVisible, viewModel::videoClock
         )
     } else null
+    val video = preparedVideo.takeIf { isFullPlayerVisible }
     val libraryDestination by viewModel.libraryDestination.collectAsState()
     val globalDetail = libraryDestination?.key?.isNotBlank() == true
     val detailTracks = remember(libraryDestination, collections) { when(libraryDestination?.page) {
@@ -358,7 +412,9 @@ private fun YangPlayerContent(
                 ArtworkAtmosphere(artworkPalette)
             }
             // Insets protect content, while the atmosphere still fills system bars.
-            Box(Modifier.fillMaxSize().then(if(globalDetail) Modifier else Modifier.statusBarsPadding()).nestedScroll(dockScrollConnection)) {
+            Box(Modifier.fillMaxSize().then(if(globalDetail) Modifier else Modifier.statusBarsPadding())
+                .enterMotion(Triple(selectedTab, librarySource, globalDetail))
+                .nestedScroll(dockScrollConnection)) {
             if(globalDetail) {
                 CollectionDetailScreen(libraryDestination?.title.orEmpty(), libraryDestination?.page == "artists", detailTracks, favoriteSongs.map { it.id }.toSet(), playerState.currentSong?.id, playerState.isPlaying,
                     dockHeight + 12.dp, onBack=viewModel::consumeLibraryDestination, onPlay=viewModel::playSong,
@@ -429,7 +485,7 @@ private fun YangPlayerContent(
                         allPlaylists = playlists,
                         currentPlayingSongId = playerState.currentSong?.id,
                         isPlaying = playerState.isPlaying,
-                        onSongSelected = if (isYouTube) viewModel::playOnlineSong else viewModel::playSong,
+                        onSongSelected = viewModel::playSong,
                         onAlbumSelected = viewModel::openAlbum,
                         onArtistSelected = viewModel::openArtist,
                         onPlayToggle = { song -> viewModel.toggleFeaturedSong(song) },
@@ -451,7 +507,18 @@ private fun YangPlayerContent(
                 }
                 NavigationTab.CANCIONES -> {
                     val shownFavorites by (if (isYouTube) viewModel.youtubeFavoriteSongs else viewModel.favoriteSongs).collectAsState()
-                    SongsLibraryScreen(
+                    if (isYouTube) YouTubeSearchScreen(
+                        online = viewModel.online, favorites = shownFavorites,
+                        currentSongId = playerState.currentSong?.id, playing = playerState.isPlaying,
+                        requestFocus = requestSearchFocus, onFocusHandled = { requestSearchFocus = false },
+                        sourceSelector = sourceSelector, onPlay = viewModel::playYouTubeSearchSong,
+                        onPlaylistSong = viewModel::playOnlineSong, onNext = viewModel::playNext,
+                        onQueue = viewModel::addToQueue, onFavorite = viewModel::toggleFavorite,
+                        onDownload = viewModel::openYouTubeDownload,
+                        onAudioSettings = { viewModel.selectTab(NavigationTab.HI_FI) },
+                        playbackError = playerState.playbackError.takeIf { playerState.currentSong?.isOnline == true },
+                        onRetryPlayback = viewModel::retryPlayback
+                    ) else SongsLibraryScreen(
                         onAudioSettings = { viewModel.selectTab(NavigationTab.HI_FI) },
                         requestSearchFocus = requestSearchFocus,
                         onSearchFocusHandled = { requestSearchFocus = false },
@@ -461,7 +528,7 @@ private fun YangPlayerContent(
                         songs = allSongs,
                         favoriteSongs = shownFavorites,
                         currentPlayingSongId = playerState.currentSong?.id,
-                        onSongSelected = if (isYouTube) viewModel::playOnlineSong else viewModel::playSong,
+                        onSongSelected = viewModel::playSong,
                         onPlayNext = { song -> viewModel.playNext(song) },
                         onAddToQueue = { song -> viewModel.addToQueue(song) },
                         onToggleFavorite = { song -> viewModel.toggleFavorite(song) },
@@ -469,7 +536,6 @@ private fun YangPlayerContent(
                         onViewArtist = viewModel::openArtist,
                         cloudDownloadName = viewModel::cloudDownloadName,
                         onCloudDownload = viewModel::downloadCloudSong,
-                        onYouTubeDownload = viewModel::openYouTubeDownload,
                         isCloudMode = librarySource == LibrarySource.NAVIDROME,
                         isCloudRefreshing = librarySource == LibrarySource.NAVIDROME && cloudLoading,
                         onCloudRefresh = viewModel::reloadCloudLibrary,
@@ -480,11 +546,7 @@ private fun YangPlayerContent(
                         onCreateCloudPlaylist = viewModel::createCloudPlaylist,
                         onAddToCloudPlaylist = viewModel::addToCloudPlaylist,
                         onStartRadio = if (cloudMode) viewModel::startCloudRadio else null,
-                        sourceSelector = sourceSelector,
-                        youtube = viewModel.online.takeIf { isYouTube },
-                        onYouTubeSearchSongSelected = viewModel::playYouTubeSearchSong,
-                        playbackError = playerState.playbackError.takeIf { isYouTube && playerState.currentSong?.isOnline == true },
-                        onRetryPlayback = viewModel::retryPlayback
+                        sourceSelector = sourceSelector
                     )
                 }
                 NavigationTab.HI_FI -> {
@@ -568,6 +630,7 @@ private fun YangPlayerContent(
                     onFeedback = viewModel::dismissYouTubeRecommendation,
                     onAutoplay = viewModel::setYouTubeAutoplay,
                     onSpeed = viewModel::setYouTubeVideoSpeed,
+                    onAudioOnly = { viewModel.setYouTubeVideoEnabled(false) },
                     onPictureInPicture = onEnterPictureInPicture
                 ),
                 loadRelatedVideos = viewModel.online::relatedVideos,
@@ -594,7 +657,11 @@ private fun YangPlayerContent(
                 onStartRadio = if (cloudMode) viewModel::startCloudRadio else null,
                 cloudPlaylists = cloudPlaylists,
                 onCreateCloudPlaylist = viewModel::createCloudPlaylist,
-                onAddToCloudPlaylist = viewModel::addToCloudPlaylist
+                onAddToCloudPlaylist = viewModel::addToCloudPlaylist,
+                onOpenHiFi = {
+                    viewModel.hideFullPlayer()
+                    viewModel.selectTab(NavigationTab.HI_FI)
+                }
             )
         }
         youtubeChannel?.let { page ->

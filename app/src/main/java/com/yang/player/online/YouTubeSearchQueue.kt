@@ -35,14 +35,51 @@ internal object YouTubeSearchQueue {
         val seedArtist = words(artist(seed))
         val names = mutableSetOf(titleKey(seed, seedArtist))
         val ids = mutableSetOf(seed.mediaUri)
-        return candidates.asSequence()
+        val filtered = candidates.asSequence()
             .filter { it.isOnline && it.mediaUri !in ids }
+            .filter { seed.durationMs !in 1L..600_000L || it.durationMs <= 720_000L }
+            .filter { seed.durationMs in 1L..30_000L || it.durationMs == 0L || it.durationMs >= 30_000L }
             .filter { candidate ->
                 val title = titleKey(candidate, seedArtist)
                 title.isNotEmpty() && names.add(title) && ids.add(candidate.mediaUri)
             }
-            .take(12)
+            .take(24)
             .toList()
+        return paceArtists(filtered).take(18)
+    }
+
+    /** Prevents more than 2 consecutive tracks from the same artist when other artists are present. */
+    private fun paceArtists(tracks: List<Song>): List<Song> {
+        if (tracks.size < 3) return tracks
+        val distinctArtists = tracks.map { words(artist(it)) }.filter { it.isNotEmpty() }.toSet()
+        if (distinctArtists.size < 2) return tracks
+
+        val remaining = tracks.toMutableList()
+        val paced = ArrayList<Song>(tracks.size)
+        var lastArtist = ""
+        var runCount = 0
+
+        while (remaining.isNotEmpty()) {
+            val pickIndex = if (runCount >= 2 && lastArtist.isNotEmpty()) {
+                val alternate = remaining.indexOfFirst {
+                    val a = words(artist(it))
+                    a.isNotEmpty() && a != lastArtist
+                }
+                if (alternate >= 0) alternate else 0
+            } else {
+                0
+            }
+            val next = remaining.removeAt(pickIndex)
+            val artistKey = words(artist(next))
+            if (artistKey.isNotEmpty() && artistKey == lastArtist) {
+                runCount++
+            } else {
+                lastArtist = artistKey
+                runCount = if (artistKey.isEmpty()) 0 else 1
+            }
+            paced.add(next)
+        }
+        return paced
     }
 
     fun artist(song: Song): String = uploaderSuffix.replace(song.artist.trim(), "").trim()

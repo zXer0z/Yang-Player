@@ -77,6 +77,7 @@ internal data class YouTubeVideoActions(
     val onFeedback: (Song, Boolean) -> Unit,
     val onAutoplay: (Boolean) -> Unit,
     val onSpeed: (Float) -> Unit,
+    val onAudioOnly: () -> Unit,
     val onPictureInPicture: (() -> Unit)?
 )
 
@@ -267,7 +268,6 @@ private fun YouTubeWatchScreen(
     onSeek: (Long) -> Unit
 ) {
     val accent = LocalArtworkAccent.current
-    val playbackRequested = playing || state.syncingAudio
     var controlsVisible by remember(state, expanded) { mutableStateOf(true) }
     var seeking by remember(state, expanded) { mutableStateOf(false) }
     var interaction by remember(state, expanded) { mutableIntStateOf(0) }
@@ -432,8 +432,8 @@ private fun YouTubeWatchScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (playbackRequested) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (playbackRequested) "Pausar" else "Reproducir",
+                                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (playing) "Pausar" else "Reproducir",
                                 tint = Color.White,
                                 modifier = Modifier.size(34.dp)
                             )
@@ -908,6 +908,7 @@ private fun VideoOptionsDialog(
             actions.onPictureInPicture?.let { pip ->
                 add(VideoOption("Ventana flotante") { onNavigate(null); pip() })
             }
+            add(VideoOption("Solo audio") { onNavigate(null); actions.onAudioOnly() })
         }
         VideoOptionsPage.SPEED -> speeds.map { speed ->
             VideoOption(speedLabel(speed), speed == state.speed) {

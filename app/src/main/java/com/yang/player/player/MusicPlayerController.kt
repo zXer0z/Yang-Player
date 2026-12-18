@@ -48,9 +48,11 @@ class MusicPlayerController(private val context: Context) {
     private var pendingPlayback: (() -> Unit)? = null
     private var upcomingLoader: (suspend () -> List<Song>)? = null
     private var upcomingJob: Job? = null
+    private var lastUpcomingSeed: String? = null
+    private var lastUpcomingAttemptMs = 0L
+    private var queueGeneration = 0L
     private var videoSpeedOwner: String? = null
     internal val usesRecommendedQueue: Boolean get() = upcomingLoader != null
-    private var videoHoldToken: Any? = null
 
     private val savedPlayback = PlaybackSessionStore(context).load()
     private var released = false
@@ -95,7 +97,7 @@ class MusicPlayerController(private val context: Context) {
                 val connected = future.get()
                 mediaController = connected
                 connected.addListener(playerListener)
-                synchronize(connected)
+                synchronize(connected, refreshQueue = true)
                 pendingPlayback?.also { pendingPlayback = null }?.invoke()
             } catch (e: Exception) {
                 Log.e("YangPlayer", "Error initializing MediaController", e)
@@ -105,30 +107,47 @@ class MusicPlayerController(private val context: Context) {
     }
 
     /** Hydrate the existing session immediately; events are not replayed on bind. */
-    private fun synchronize(controller: MediaController) {
+    fun refreshPlaybackState() { mediaController?.let { synchronize(it) } }
+
+    private fun synchronize(controller: MediaController, refreshQueue: Boolean = false) {
         val previous = _playerState.value
-        val queue = if (controller.mediaItemCount == 0 || (controller.mediaItemCount == previous.queue.size && previous.queue.isNotEmpty())) {
+        val item = controller.currentMediaItem
+        val playerIndex = controller.currentMediaItemIndex
+        val count = controller.mediaItemCount
+        val sameCurrentItem = item?.mediaId == previous.queue.getOrNull(playerIndex)?.id
+        val queue = if (count == 0 || (!refreshQueue && count == previous.queue.size && sameCurrentItem)) {
             previous.queue
         } else {
             val known = previous.queue.associateBy { it.id }
-            (0 until controller.mediaItemCount).mapNotNull { i ->
-                val item = controller.getMediaItemAt(i)
-                PlaybackSessionStore.song(item, known[item.mediaId], if (i == controller.currentMediaItemIndex) controller.duration else 0)?.let(completion::apply)
+            (0 until count).mapNotNull { index ->
+                val queued = controller.getMediaItemAt(index)
+                PlaybackSessionStore.song(queued, known[queued.mediaId])?.let(completion::apply)
             }
         }
-        val item = controller.currentMediaItem
-        val index = controller.currentMediaItemIndex.takeIf { it in queue.indices && queue[it].id == item?.mediaId }
-            ?: queue.indexOfFirst { it.id == item?.mediaId }.takeIf { it >= 0 } ?: previous.currentIndex
-        val current = if (item != null) queue.getOrNull(index) ?: PlaybackSessionStore.song(item, previous.currentSong, controller.duration)?.let(completion::apply) else previous.currentSong?.let(completion::apply)
+        val index = if (item == null) previous.currentIndex
+            else playerIndex.takeIf { queue.getOrNull(it)?.id == item.mediaId }
+                ?: queue.indexOfFirst { it.id == item.mediaId }
+        val queuedSong = queue.getOrNull(index)
+        val current = if (item == null) previous.currentSong
+            else PlaybackSessionStore.song(item, queuedSong ?: previous.currentSong, controller.duration)?.let(completion::apply) ?: queuedSong
         val duration = controller.duration.takeIf { it > 0 } ?: current?.durationMs ?: 0
         val position = if (item != null) controller.currentPosition.coerceAtLeast(0) else previous.currentPositionMs
         if (item != null && current != null) { beginListeningSession(current); sessionPositionMs = position }
-        val updated = previous.copy(currentSong = current, queue = queue, currentIndex = index,
+        val displayedQueue = if (current != null && queuedSong != null && current != queuedSong)
+            queue.toMutableList().apply { set(index, current) } else queue
+        val updated = previous.copy(currentSong = current, queue = displayedQueue, currentIndex = index,
             isPlaying = controller.isPlaying, isBuffering = controller.playbackState == Player.STATE_BUFFERING,
             durationMs = duration, currentPositionMs = position, isShuffle = controller.shuffleModeEnabled,
             isRepeatOne = controller.repeatMode == Player.REPEAT_MODE_ONE, repeatMode = controller.repeatMode,
             nextIndex = controller.nextMediaItemIndex, previousIndex = controller.previousMediaItemIndex,
-            playbackError = controller.playerError?.let { if (current?.isOnline == true) "No se pudo reproducir el audio de YouTube. Revisa tu conexión o reintenta la canción." else "No se pudo reproducir esta canción." })
+            playbackError = controller.playerError?.let { error ->
+                when {
+                    current?.isOnline != true -> "No se pudo reproducir esta canción."
+                    generateSequence<Throwable>(error) { it.cause }.any { it is java.io.FileNotFoundException } ->
+                        "YouTube no ofrece audio reproducible para este video. Puedes buscar otra versión."
+                    else -> "No se pudo reproducir el audio de YouTube. Revisa tu conexión o reintenta la canción."
+                }
+            })
         if (_playerState.value != updated) {
             _playerState.value = updated
         }
@@ -147,8 +166,13 @@ class MusicPlayerController(private val context: Context) {
                 val item = controller.getMediaItemAt(index)
                 val song = PlaybackSessionStore.song(item) ?: continue
                 val updated = completion.apply(song)
-                if (updated != song) controller.replaceMediaItem(index,
-                    item.buildUpon().setMediaMetadata(PlaybackSessionStore.item(updated, PlaybackSessionStore.isAutomatic(item)).mediaMetadata).build())
+                if (updated != song) {
+                    val metadata = item.mediaMetadata.buildUpon().setTitle(updated.title)
+                        .setArtist(updated.artist).setAlbumTitle(updated.album)
+                        .setArtworkUri(updated.artworkUri?.let(android.net.Uri::parse))
+                    if (updated.artworkUri != song.artworkUri) metadata.setArtworkData(null, null)
+                    controller.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata.build()).build())
+                }
             }
         }
     }
@@ -161,8 +185,11 @@ class MusicPlayerController(private val context: Context) {
         loadUpcoming: (suspend () -> List<Song>)? = null,
         automaticIndices: Set<Int> = emptySet()
     ) {
+        queueGeneration++
         upcomingJob?.cancel()
         upcomingLoader = loadUpcoming
+        lastUpcomingSeed = null
+        lastUpcomingAttemptMs = 0L
         val song = completion.apply(sourceSong)
         val queue = sourceQueue.map(completion::apply)
         if (mediaController == null) {
@@ -205,26 +232,45 @@ class MusicPlayerController(private val context: Context) {
             controller.prepare()
             controller.play()
             queue.getOrNull(index + 1)?.takeIf { it.isOnline }?.let { OnlinePlayback.prefetch(context, it.mediaUri) }
-            if (loadUpcoming != null && queue.size == 1) requestAutomaticUpcoming(song, loadUpcoming = loadUpcoming)
         }
     }
 
     internal fun requestAutomaticUpcoming(song: Song, loadUpcoming: suspend () -> List<Song>) {
         val controller = mediaController ?: return
-        if (upcomingJob?.isActive == true) return
+        val generation = queueGeneration
+        if (upcomingJob?.isActive == true) {
+            if (lastUpcomingSeed == song.id) return
+            upcomingJob?.cancel()
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastUpcomingSeed == song.id && now - lastUpcomingAttemptMs < 5_000L) return
+        lastUpcomingSeed = song.id
+        lastUpcomingAttemptMs = now
         upcomingJob = scope.launch {
-            val upcoming = try {
-                loadUpcoming()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w("YangPlayer", "Could not load upcoming tracks", error)
-                return@launch
+            var upcoming = emptyList<Song>()
+            for (attempt in 0 until 3) {
+                if (generation != queueGeneration || mediaController !== controller || controller.currentMediaItem?.mediaId != song.id) return@launch
+                upcoming = try {
+                    loadUpcoming()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w("YangPlayer", "Could not load upcoming tracks", error)
+                    emptyList()
+                }
+                if (upcoming.isNotEmpty()) break
+                if (attempt < 2) kotlinx.coroutines.delay(5_000L)
             }
-            if (mediaController !== controller || controller.currentMediaItem?.mediaId != song.id) return@launch
+            if (generation != queueGeneration || mediaController !== controller || controller.currentMediaItem?.mediaId != song.id) return@launch
             val queuedIds = (0 until controller.mediaItemCount).mapTo(mutableSetOf()) { controller.getMediaItemAt(it).mediaId }
             val additions = upcoming.filter { queuedIds.add(it.id) }
-            if (additions.isEmpty()) return@launch
+            if (additions.isEmpty()) {
+                if (controller.playbackState == Player.STATE_ENDED) {
+                    _playerState.update { it.copy(isBuffering = false,
+                        playbackError = "No se pudieron cargar más canciones de YouTube. Reintenta la reproducción.") }
+                }
+                return@launch
+            }
             val atEnd = controller.playbackState == Player.STATE_ENDED && controller.playWhenReady
             val firstNewIndex = controller.mediaItemCount
             val needsPrefetch = !controller.hasNextMediaItem()
@@ -280,38 +326,13 @@ class MusicPlayerController(private val context: Context) {
             positionMs = controller.currentPosition.coerceAtLeast(0L),
             playing = controller.isPlaying,
             speed = controller.playbackParameters.speed,
-            playRequested = controller.playbackState != Player.STATE_ENDED &&
-                (controller.playWhenReady || videoHoldToken != null)
+            playRequested = controller.playbackState != Player.STATE_ENDED && controller.playWhenReady
         )
-    }
-
-    fun holdAudioForVideo(songId: String): (() -> Unit)? {
-        val controller = mediaController ?: return null
-        if (controller.currentMediaItem?.mediaId != songId || !controller.playWhenReady ||
-            controller.playbackState == Player.STATE_ENDED
-        ) return null
-        val index = controller.currentMediaItemIndex
-        val token = Any()
-        videoHoldToken = token
-        controller.pause()
-        return {
-            if (videoHoldToken === token) {
-                videoHoldToken = null
-                if (mediaController === controller && controller.currentMediaItem?.mediaId == songId &&
-                    controller.currentMediaItemIndex == index && !controller.playWhenReady &&
-                    controller.playbackState != Player.STATE_IDLE && controller.playbackState != Player.STATE_ENDED
-                ) controller.play()
-            }
-        }
     }
 
     fun togglePlayPause() {
         val controller = mediaController
         if (controller == null) { pendingPlayback = { togglePlayPause() }; return }
-        if (videoHoldToken != null) {
-            videoHoldToken = null
-            if (!controller.playWhenReady) return
-        }
         if (controller.currentMediaItem == null) {
             val state = _playerState.value
             state.currentSong?.let { playSong(it, state.queue.ifEmpty { listOf(it) }, state.currentPositionMs, state.currentIndex) }
@@ -514,7 +535,9 @@ class MusicPlayerController(private val context: Context) {
 
     private inner class PlayerEventListener : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            mediaController?.let(::synchronize)
+            mediaController?.takeIf { it === player }?.let { controller ->
+                synchronize(controller, refreshQueue = events.contains(Player.EVENT_TIMELINE_CHANGED))
+            }
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
@@ -524,7 +547,6 @@ class MusicPlayerController(private val context: Context) {
         // ExoPlayer owns automatic advancement and honors repeat OFF/ALL/ONE.
         // Do not restart the queue when playback reaches STATE_ENDED.
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            videoHoldToken = null
             if (mediaItem != null && videoSpeedOwner?.let { it != mediaItem.mediaId } == true) {
                 videoSpeedOwner = null
                 mediaController?.setPlaybackSpeed(1f)
@@ -536,7 +558,6 @@ class MusicPlayerController(private val context: Context) {
             }
         }
         override fun onPlayerError(error: PlaybackException) {
-            videoHoldToken = null
             Log.e("YangPlayer", "Playback error: ${error.errorCodeName}")
             stopProgressTracking()
         }

@@ -544,11 +544,13 @@ fun MetadataCompletionSheet(
                                             isSaving = true
                                             try {
                                                 feedbackMessage = repository.resetToOriginal(song)
-                                                title = song.title
-                                                artist = song.artist
-                                                album = song.album
+                                                val original = repository.apply(song)
+                                                title = original.title
+                                                artist = original.artist
+                                                album = original.album
                                                 pendingArtwork = null
                                                 removeArtworkPending = false
+                                                onSaved()
                                             } catch (e: Exception) {
                                                 feedbackMessage = e.message ?: "Error al restablecer."
                                             } finally {
@@ -560,7 +562,7 @@ fun MetadataCompletionSheet(
                                 ) {
                                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Restablecer a etiquetas originales del archivo", color = TextMuted, fontSize = 12.sp)
+                                    Text(if (song.isOnline) "Volver a los datos originales de YouTube" else "Restablecer a etiquetas originales del archivo", color = TextMuted, fontSize = 12.sp)
                                 }
                             }
 

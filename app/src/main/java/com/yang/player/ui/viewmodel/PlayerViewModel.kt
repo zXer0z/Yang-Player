@@ -89,7 +89,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun videoClock(songId: String) = playerController.videoClock(songId)
-    fun holdAudioForVideo(songId: String) = playerController.holdAudioForVideo(songId)
+    fun refreshPlaybackState() = playerController.refreshPlaybackState()
 
     private val completion = com.yang.player.data.OnlineMetadata.get(application)
     private val audioScanner = AudioScanner(application)
@@ -305,11 +305,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val state = playerState.value
         val cur = state.currentSong ?: return
         if (cur.isOnline) {
-            if (state.isPlaying && state.durationMs > 0 && state.durationMs - pos in 1..12_000L &&
-                state.nextIndex < 0 && lastPrefetchedSongId != cur.id && online.preferences.value.autoplay
-            ) {
-                lastPrefetchedSongId = cur.id
-                playerController.requestAutomaticUpcoming(cur) { online.recommendSearchQueue(cur) }
+            val remaining = state.queue.size - state.currentIndex - 1
+            if (state.isPlaying && !state.isBuffering && remaining <= 3 && online.preferences.value.autoplay) {
+                playerController.requestAutomaticUpcoming(cur) { recommendYouTube(cur) }
             }
             return
         }
@@ -367,10 +365,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private val recentYouTubeRecommendations = linkedSetOf<String>()
+
+    private suspend fun recommendYouTube(seed: Song): List<Song> {
+        val excluded = playerState.value.queue.mapTo(mutableSetOf()) { it.id } + recentYouTubeRecommendations
+        val recommendations = online.recommendSearchQueue(seed, excluded)
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (playerState.value.currentSong?.id != seed.id) return emptyList()
+        recentYouTubeRecommendations.addAll(recommendations.map { it.id })
+        while (recentYouTubeRecommendations.size > 60) {
+            recentYouTubeRecommendations.remove(recentYouTubeRecommendations.first())
+        }
+        return recommendations
+    }
+
     private fun startYouTube(song: Song, positionMs: Long = 0L) {
         online.rememberSong(song)
         playerController.playSong(song, startPositionMs = positionMs, loadUpcoming = {
-            if (online.preferences.value.autoplay) online.recommendSearchQueue(song) else emptyList()
+            if (online.preferences.value.autoplay) recommendYouTube(song) else emptyList()
         })
     }
 
@@ -393,7 +405,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             val state = playerState.value
             state.currentSong?.takeIf { it.isOnline && state.nextIndex < 0 }?.let { seed ->
-                playerController.requestAutomaticUpcoming(seed) { online.recommendSearchQueue(seed) }
+                playerController.requestAutomaticUpcoming(seed) { recommendYouTube(seed) }
             }
         }
     }
@@ -482,7 +494,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setCloudMode(enabled: Boolean) {
+    private fun setCloudMode(enabled: Boolean) {
         if (_selectedTab.value == NavigationTab.DESCARGADAS) selectTab(NavigationTab.CANCIONES)
         _librarySource.value = if (enabled) LibrarySource.NAVIDROME else LibrarySource.DEVICE
         libraryPreferences.edit().putBoolean("browse_youtube", false).apply()
@@ -808,7 +820,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val current = playerState.value.currentSong ?: return
         if (current.isOnline) {
             if (online.preferences.value.autoplay) {
-                playerController.requestAutomaticUpcoming(current) { online.recommendSearchQueue(current) }
+                playerController.requestAutomaticUpcoming(current) { recommendYouTube(current) }
             }
             return
         }

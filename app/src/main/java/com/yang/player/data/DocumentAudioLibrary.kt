@@ -87,13 +87,32 @@ class DocumentAudioLibrary(private val context: Context) {
         open(uri).copy(dataPath = storagePath(uri, DocumentsContract.getDocumentId(uri)).orEmpty())
 
     private fun readSong(uri: Uri, filename: String, mime: String?, dateAdded: Long = 0L): Song {
+        val format = AudioFormat.fromPathOrMime(filename, mime)
+        if (format == AudioFormat.DSD) {
+            val dsd = DsdHeaderParser.parse(context, uri) ?: throw IOException("No se pudo leer este audio DSD")
+            val fallbackTitle = filename.substringBeforeLast('.')
+            return Song(
+                id = id(uri),
+                title = dsd.title ?: fallbackTitle,
+                artist = dsd.artist ?: "Desconocido",
+                album = dsd.album ?: "Álbum desconocido",
+                durationMs = dsd.durationMs,
+                mediaUri = uri.toString(),
+                artworkUri = uri.toString(),
+                dataPath = storagePath(uri, DocumentsContract.getDocumentId(uri)).orEmpty(),
+                format = AudioFormat.DSD,
+                sampleRateHz = dsd.dsdRateHz,
+                bitDepth = 1,
+                isHiRes = true,
+                dateAdded = dateAdded
+            )
+        }
         val reader = MediaMetadataRetriever()
         try {
             reader.setDataSource(context, uri)
             fun tag(key: Int) = reader.extractMetadata(key)?.trim()?.takeIf { it.isNotBlank() && it != "<unknown>" }
             val duration = tag(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
             if (duration <= 0) throw IOException("No se pudo leer este audio")
-            val format = AudioFormat.fromPathOrMime(filename, mime)
             val source = AudioSourceMetadata.read(context, uri)
             val trackStr = tag(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).orEmpty()
             val trackNumber = trackStr.substringBefore('/').trim().toIntOrNull() ?: 0

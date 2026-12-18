@@ -6,6 +6,16 @@ import org.junit.Test
 
 class YouTubeSearchQueueTest {
     @Test
+    fun shortSongsContinueWithSongsWhileLongVideosCanContinueWithMixes() {
+        val seed = track("seed", "Amor vuelve", "Grupo 5")
+        val mix = track("mix", "Mix cumbias").copy(durationMs = 3_600_000L)
+        val next = track("next", "Motor y motivo", "Grupo 5")
+
+        assertEquals(listOf(next), YouTubeSearchQueue.select(seed, listOf(mix, next)))
+        assertEquals(listOf(mix, next), YouTubeSearchQueue.select(seed.copy(durationMs = 1_800_000L), listOf(mix, next)))
+    }
+
+    @Test
     fun groupsOfficialVideosAndAcousticVersionsWithoutLosingTheOriginalRows() {
         val song = track("1", "Laguna", "Rouss y Leo Rizzi")
         val video = track("2", "Rouss, Leo Rizzi - Laguna (Videoclip Oficial)", "Rouss")
@@ -67,6 +77,22 @@ class YouTubeSearchQueueTest {
         )
 
         assertEquals(listOf("3", "4", "5", "7"), YouTubeSearchQueue.select(seed, candidates).map(Song::id))
+    }
+
+    @Test
+    fun pacesMoreThanTwoConsecutiveSameArtistTracksWhenVarietyExists() {
+        val seed = track("0", "Seed Song", "Seed Artist")
+        val candidates = listOf(
+            track("1", "Track A1", "Artist A"),
+            track("2", "Track A2", "Artist A"),
+            track("3", "Track A3", "Artist A"),
+            track("4", "Track A4", "Artist A"),
+            track("5", "Track B1", "Artist B"),
+            track("6", "Track C1", "Artist C")
+        )
+
+        val selected = YouTubeSearchQueue.select(seed, candidates)
+        assertEquals(listOf("1", "2", "5", "3", "4", "6"), selected.map(Song::id))
     }
 
     private fun track(id: String, title: String, artist: String = "Canal") =

@@ -153,8 +153,8 @@ internal object YouTubeVideo {
         }
         val comments = items.mapNotNull { item ->
             val description = item.commentText ?: return@mapNotNull null
-            val content = description.content.orEmpty()
-            val text = if (description.type == Description.HTML) {
+            val content = description.content().orEmpty()
+            val text = if (description.type() == Description.Type.HTML) {
                 Html.fromHtml(content, Html.FROM_HTML_MODE_LEGACY).toString().trim()
             } else {
                 content.trim()

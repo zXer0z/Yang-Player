@@ -18,7 +18,8 @@ object SleepTimerStore {
     private val handler = Handler(Looper.getMainLooper())
     private val mutable = MutableStateFlow(SleepTimerState())
     val state = mutable.asStateFlow()
-    private var player: ExoPlayer? = null
+    private var player: Player? = null
+    private var exoPlayer: ExoPlayer? = null
     private var deadline = 0L
     private val tick = object : Runnable {
         override fun run() {
@@ -40,14 +41,15 @@ object SleepTimerStore {
             if (mutable.value.mode == SleepMode.END_OF_TRACK && reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) cancel()
         }
     }
-    fun attach(value: ExoPlayer) {
+    fun attach(value: Player, exo: ExoPlayer? = value as? ExoPlayer) {
         player?.removeListener(listener)
         player = value
+        exoPlayer = exo
         value.addListener(listener)
     }
-    fun detach(value: ExoPlayer) {
+    fun detach(value: Player) {
         if (player !== value) return
-        cancel(); value.removeListener(listener); player = null
+        cancel(); value.removeListener(listener); player = null; exoPlayer = null
     }
     fun setMinutes(minutes: Int): Boolean {
         if (player?.currentMediaItem == null || minutes !in 1..240) return false
@@ -62,12 +64,12 @@ object SleepTimerStore {
         val item = current.currentMediaItem ?: return false
         cancel()
         mutable.value = SleepTimerState(SleepMode.END_OF_TRACK, track = item.mediaMetadata.title?.toString().orEmpty())
-        current.pauseAtEndOfMediaItems = true
+        exoPlayer?.pauseAtEndOfMediaItems = true
         return true
     }
     fun cancel() {
         handler.removeCallbacks(tick)
-        player?.pauseAtEndOfMediaItems = false
+        exoPlayer?.pauseAtEndOfMediaItems = false
         deadline = 0
         mutable.value = SleepTimerState()
     }

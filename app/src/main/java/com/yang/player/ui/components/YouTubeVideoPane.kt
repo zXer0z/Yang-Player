@@ -1,6 +1,7 @@
 package com.yang.player.ui.components
 
 import android.os.SystemClock
+import android.util.Log
 import android.view.LayoutInflater
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -66,8 +68,6 @@ internal class YouTubeVideoState {
     var notice by mutableStateOf<String?>(null)
     var player by mutableStateOf<Player?>(null)
     var waitingForFrame by mutableStateOf(false)
-    var renderedQuality by mutableStateOf<YouTubeVideoQuality?>(null)
-    var syncingAudio by mutableStateOf(false)
     var buffering by mutableStateOf(false)
     var chapters by mutableStateOf(emptyList<YouTubeChapter>())
     var captions by mutableStateOf(emptyList<YouTubeCaption>())
@@ -76,8 +76,21 @@ internal class YouTubeVideoState {
     var aspectRatio by mutableStateOf(16f / 9f)
     var request by mutableIntStateOf(0)
         private set
+    private var refreshedExpiredLink = false
 
     fun retry() {
+        refreshedExpiredLink = false
+        reloadDetails()
+    }
+
+    fun refreshExpiredLink(): Boolean {
+        if (refreshedExpiredLink) return false
+        refreshedExpiredLink = true
+        reloadDetails()
+        return true
+    }
+
+    private fun reloadDetails() {
         qualities = emptyList()
         quality = null
         error = null
@@ -89,7 +102,6 @@ internal class YouTubeVideoState {
         error = null
         notice = null
         if (this.quality == quality) return
-        renderedQuality = null
         this.quality = quality
     }
 
@@ -110,55 +122,52 @@ internal fun rememberYouTubeVideo(
     song: Song,
     index: Int,
     visible: Boolean,
-    readClock: (String) -> VideoClock?,
-    holdAudio: (String) -> (() -> Unit)?
+    readClock: (String) -> VideoClock?
 ): YouTubeVideoState {
     val state = remember(song.id, song.mediaUri, index) { YouTubeVideoState() }
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestClock by rememberUpdatedState(readClock)
-    val latestHold by rememberUpdatedState(holdAudio)
-    LaunchedEffect(state, state.request) {
-        try {
-            val details = YouTubeVideo.details(song.mediaUri, refresh = state.request != 0)
-            state.qualities = details.qualities
-            state.chapters = details.chapters
-            state.captions = details.captions
-            state.caption = details.captions.firstOrNull { it.label == state.caption?.label && it.language == state.caption?.language }
-            state.quality = state.qualities.firstOrNull { it.resolution <= 720 && it.fps <= 30 }
-                ?: state.qualities.firstOrNull { it.resolution <= 720 }
-                ?: state.qualities.lastOrNull()
-            if (state.quality == null) {
-                state.error = "No hay calidades de video compatibles."
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            state.error = "No se pudo cargar el video de YouTube."
-        }
-    }
-    LaunchedEffect(state, lifecycle, visible) {
-        if (!visible) return@LaunchedEffect
+    LaunchedEffect(state, state.request, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            awaitVideoBuffer(state, clock = { latestClock(song.id) }, holdAudio = { latestHold(song.id) })
+            if (state.qualities.isNotEmpty() || state.error != null) return@repeatOnLifecycle
+            val started = SystemClock.elapsedRealtime()
+            try {
+                val details = YouTubeVideo.details(song.mediaUri, refresh = state.request != 0)
+                state.qualities = details.qualities
+                state.chapters = details.chapters
+                state.captions = details.captions
+                state.caption = details.captions.firstOrNull { it.label == state.caption?.label && it.language == state.caption?.language }
+                val fastQualities = details.qualities.filter { it.resolution <= 480 && it.fps <= 30 }
+                state.quality = fastQualities.firstOrNull { it.hardwareDecoded }
+                    ?: fastQualities.firstOrNull()
+                    ?: details.qualities.lastOrNull()
+                if (state.quality == null) state.error = "No hay calidades de video compatibles."
+                Log.d("YangVideo", "Enlaces listos en ${SystemClock.elapsedRealtime() - started} ms")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                state.error = "No se pudo cargar el video de YouTube."
+            }
         }
     }
-    LaunchedEffect(state, state.quality, state.caption, lifecycle) {
+    LaunchedEffect(state, state.quality, state.caption, lifecycle, visible) {
+        if (!visible) return@LaunchedEffect
         val quality = state.quality ?: return@LaunchedEffect
         val caption = state.caption
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val started = SystemClock.elapsedRealtime()
             val app = context.applicationContext
             val dataSource = withContext(Dispatchers.IO) { OnlinePlayback.videoFactory(app) }
             val renderers = DefaultRenderersFactory(app).setEnableDecoderFallback(true)
             val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 35_000, 800, 1_200)
+                .setBufferDurationsMs(6_000, 20_000, 250, 700)
                 .setBackBuffer(5_000, true)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
             val video = ExoPlayer.Builder(app, renderers).setLoadControl(loadControl).build()
             try {
                 state.waitingForFrame = true
-                state.renderedQuality = null
                 video.volume = 0f
                 video.trackSelectionParameters = video.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
@@ -172,9 +181,9 @@ internal fun rememberYouTubeVideo(
                     }
 
                     override fun onRenderedFirstFrame() {
-                        if (state.player === video) {
-                            state.renderedQuality = quality
+                        if (state.player === video && state.waitingForFrame) {
                             state.waitingForFrame = false
+                            Log.d("YangVideo", "Primer cuadro a ${quality.label} en ${SystemClock.elapsedRealtime() - started} ms")
                         }
                     }
 
@@ -188,6 +197,12 @@ internal fun rememberYouTubeVideo(
                             state.notice = "No se pudieron cargar los subtítulos seleccionados."
                             return
                         }
+                        val response = generateSequence<Throwable>(error) { it.cause }
+                            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                            .firstOrNull()
+                        if (state.player === video && (response?.responseCode == 403 || response?.responseCode == 410) &&
+                            state.refreshExpiredLink()
+                        ) return
                         if (state.player === video && state.quality == quality &&
                             !state.lowerQuality(quality, "tras un error de reproducción")
                         ) {
@@ -209,9 +224,16 @@ internal fun rememberYouTubeVideo(
                 video.setMediaSource(source, latestClock(song.id)?.positionMs ?: 0L)
                 state.player = video
                 video.prepare()
-                syncVideo(video, clock = { latestClock(song.id) }) { reason ->
-                    state.lowerQuality(quality, reason)
-                }
+                syncVideo(
+                    video, clock = { latestClock(song.id) },
+                    lowerQuality = { reason -> state.lowerQuality(quality, reason) },
+                    onStalled = {
+                        if (!state.lowerQuality(quality, "por carga lenta")) {
+                            state.error = "No se pudo cargar el video. Puedes reintentarlo."
+                            state.quality = null
+                        }
+                    }
+                )
             } finally {
                 if (state.player === video) {
                     state.player = null
@@ -223,66 +245,6 @@ internal fun rememberYouTubeVideo(
         }
     }
     return state
-}
-
-@androidx.annotation.OptIn(UnstableApi::class)
-private suspend fun awaitVideoBuffer(
-    state: YouTubeVideoState,
-    clock: () -> VideoClock?,
-    holdAudio: () -> (() -> Unit)?
-) {
-    var resumeAudio: (() -> Unit)? = null
-    var watchedPlayer: Player? = null
-    var lastBufferedPosition = 0L
-    var lastBufferProgressAt = 0L
-    try {
-        while (true) {
-            val audio = clock()
-            val video = state.player
-            val quality = state.quality
-            val now = SystemClock.elapsedRealtime()
-            if (watchedPlayer !== video || resumeAudio == null) {
-                watchedPlayer = video
-                lastBufferedPosition = video?.bufferedPosition ?: 0L
-                lastBufferProgressAt = now
-            }
-            if (audio?.playRequested != true) {
-                resumeAudio?.invoke()
-                resumeAudio = null
-            } else {
-                val target = video?.duration?.takeIf { it > 0 }?.let { audio.positionMs.coerceAtMost(it) }
-                    ?: audio.positionMs
-                val reachedEnd = video?.playbackState == Player.STATE_ENDED &&
-                    video.duration > 0 && target >= video.duration - 200L
-                val hasFrame = quality != null && state.renderedQuality == quality
-                val canPlay = reachedEnd || (video != null && hasFrame && video.playbackState == Player.STATE_READY)
-                if (!canPlay && resumeAudio == null) resumeAudio = holdAudio()
-                if (resumeAudio != null && video != null && quality != null) {
-                    val buffered = video.bufferedPosition
-                    if (reachedEnd || (canPlay && abs(video.currentPosition - target) <= 220L &&
-                        hasVideoReserve(target, buffered, video.duration, reserveMs = 1_200L))
-                    ) {
-                        resumeAudio?.invoke()
-                        resumeAudio = null
-                    } else if (abs(buffered - lastBufferedPosition) >= 250L) {
-                        lastBufferProgressAt = now
-                        lastBufferedPosition = buffered
-                    } else if (now - lastBufferProgressAt >= 15_000L) {
-                        lastBufferProgressAt = now
-                        if (!state.lowerQuality(quality, "por carga lenta")) {
-                            state.error = "No se pudo acumular suficiente video. Reintenta o vuelve al minirreproductor."
-                            state.quality = null
-                        }
-                    }
-                }
-            }
-            state.syncingAudio = resumeAudio != null
-            delay(if (resumeAudio != null) 40L else 75L)
-        }
-    } finally {
-        state.syncingAudio = false
-        resumeAudio?.invoke()
-    }
 }
 
 internal fun hasVideoReserve(
@@ -299,7 +261,8 @@ internal fun hasVideoReserve(
 private suspend fun syncVideo(
     video: ExoPlayer,
     clock: () -> VideoClock?,
-    lowerQuality: (String) -> Boolean
+    lowerQuality: (String) -> Boolean,
+    onStalled: () -> Unit
 ) {
     var lastSeekAt = SystemClock.elapsedRealtime()
     var previousAudioPosition: Long? = null
@@ -308,14 +271,26 @@ private suspend fun syncVideo(
     var lastRendered = 0
     var correctionWindow = 0L
     var corrections = 0
+    var lastBufferProgressAt = lastSeekAt
+    var lastBufferedPosition = video.bufferedPosition
+    var wasBuffering = true
     while (true) {
         val audio = clock()
+        val now = SystemClock.elapsedRealtime()
+        val buffering = video.playbackState == Player.STATE_BUFFERING
+        val buffered = video.bufferedPosition
+        if (!buffering || audio?.playRequested != true || abs(buffered - lastBufferedPosition) >= 250L) {
+            lastBufferedPosition = buffered
+            lastBufferProgressAt = now
+        } else if (now - lastBufferProgressAt >= 15_000L) {
+            onStalled()
+            return
+        }
         if (audio == null) {
             video.pause()
         } else {
             val target = video.duration.takeIf { it > 0 }?.let { audio.positionMs.coerceAtMost(it) }
                 ?: audio.positionMs
-            val now = SystemClock.elapsedRealtime()
             val drift = target - video.currentPosition
             val jumped = previousAudioPosition?.let { abs(audio.positionMs - it) >= 1_250L } == true
             previousAudioPosition = audio.positionMs
@@ -324,7 +299,9 @@ private suspend fun syncVideo(
             }
             val canSeek = video.playbackState == Player.STATE_READY || video.playbackState == Player.STATE_ENDED
             val seekThreshold = if (audio.playing) 1_000L else 150L
-            if (jumped || (canSeek && abs(drift) > seekThreshold && now - lastSeekAt >= 3_000L)) {
+            val caughtUpBuffer = wasBuffering && canSeek && abs(drift) > 220L &&
+                hasVideoReserve(target, buffered, video.duration, reserveMs = 1_200L)
+            if (jumped || caughtUpBuffer || (canSeek && abs(drift) > seekThreshold && now - lastSeekAt >= 3_000L)) {
                 if (!jumped && audio.playing && drift > 0) {
                     if (corrections == 0 || now - correctionWindow > 15_000L) {
                         correctionWindow = now
@@ -358,6 +335,7 @@ private suspend fun syncVideo(
             if (video.playbackParameters.speed != speed) video.setPlaybackSpeed(speed)
             video.playWhenReady = audio.playing
         }
+        wasBuffering = buffering
         delay(150)
     }
 }
@@ -378,7 +356,7 @@ internal fun YouTubeVideoSurface(state: YouTubeVideoState, modifier: Modifier, c
                 modifier = Modifier.fillMaxSize()
             )
         }
-        if (state.error == null && (state.player == null || state.waitingForFrame || state.buffering || state.syncingAudio)) {
+        if (state.error == null && (state.player == null || state.waitingForFrame || state.buffering)) {
             Column(
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
@@ -393,7 +371,7 @@ internal fun YouTubeVideoSurface(state: YouTubeVideoState, modifier: Modifier, c
                     trackColor = accent.copy(alpha = 0.22f),
                     strokeWidth = 2.5.dp
                 )
-                if (state.syncingAudio || state.player == null) {
+                if (state.waitingForFrame || state.player == null) {
                     Text(
                         text = "Cargando video…",
                         color = accent,

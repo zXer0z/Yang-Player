@@ -77,6 +77,37 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     private var accountJob: Job? = null
     private var searchGeneration = 0L
     private var homeGeneration = 0L
+    private var homeHistorySnapshot: List<YouTubeHistoryItem>? = null
+    private var homeFeatured: Song? = null
+    private var refreshHomeDiscovery = false
+    private val homeRecommendations = java.util.concurrent.ConcurrentHashMap<String, List<Song>>()
+
+    internal fun homeHistory(history: List<YouTubeHistoryItem>): List<YouTubeHistoryItem> =
+        homeHistorySnapshot ?: history.toList().also { homeHistorySnapshot = it }
+
+    internal fun resetHomeFeed() {
+        homeHistorySnapshot = null
+        homeFeatured = null
+        homeRecommendations.clear()
+        refreshHomeDiscovery = true
+    }
+
+    internal fun featuredHomeSong(candidates: List<Song>): Song? =
+        homeFeatured ?: candidates.firstOrNull()?.also { homeFeatured = it }
+
+    internal suspend fun homeDiscovery(): List<Song> {
+        val key = "${OnlineHomeCache.scope(context)}:discovery"
+        return homeRecommendations[key] ?: discover(YouTubeDiscovery.MUSIC, refreshHomeDiscovery).also {
+            homeRecommendations[key] = it
+            refreshHomeDiscovery = false
+        }
+    }
+
+    internal suspend fun homePicks(seed: Song, music: Boolean): List<Song> {
+        val key = "${OnlineHomeCache.scope(context)}:${seed.id}:$music"
+        return homeRecommendations[key] ?: (if (music) recommendSearchQueue(seed) else relatedVideos(seed))
+            .also { homeRecommendations[key] = it }
+    }
     private var nextSearchPage: Page? = null
     private var activeSearchType = YouTubeSearchType.VIDEOS
     private val personalPreferences = context.getSharedPreferences("youtube_experience", Context.MODE_PRIVATE)
@@ -226,20 +257,40 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         related.filter { it.mediaUri != seed.mediaUri && _preferences.value.allows(it) }.distinctBy(Song::id)
     }
 
-    internal suspend fun recommendSearchQueue(seed: Song): List<Song> = withContext(Dispatchers.IO) {
-        val related = try {
-            relatedTracks(seed)
+    internal suspend fun recommendSearchQueue(seed: Song, excludedIds: Set<String> = emptySet()): List<Song> = withContext(Dispatchers.IO) {
+        val radio = try {
+            val uri = Uri.parse(seed.mediaUri)
+            if (OnlineAudio.isOnline(uri)) {
+                YouTubeMusicClient.fetchRadioUpNext(context, OnlineAudio.id(uri)).map(::song)
+            } else {
+                emptyList()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             emptyList()
         }
-        val selected = YouTubeSearchQueue.select(seed, related.filter(_preferences.value::allows))
+
+        val allowedRadio = radio.filter { it.id !in excludedIds && _preferences.value.allows(it) }
+        val combined = if (allowedRadio.size >= 6) {
+            allowedRadio
+        } else {
+            val related = try {
+                relatedTracks(seed).filter { it.id !in excludedIds && _preferences.value.allows(it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            (allowedRadio + related).distinctBy(Song::id)
+        }
+
+        val selected = YouTubeSearchQueue.select(seed, combined)
         val artist = YouTubeSearchQueue.artist(seed)
         if (selected.isNotEmpty() || artist.isBlank()) return@withContext selected
 
         val alternatives = OnlineAudio.search("$artist music").map(::song)
-        YouTubeSearchQueue.select(seed, alternatives.filter(_preferences.value::allows))
+        YouTubeSearchQueue.select(seed, alternatives.filter { it.id !in excludedIds && _preferences.value.allows(it) })
     }
 
     private fun relatedTracks(seed: Song): List<Song> {
@@ -317,6 +368,7 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     fun login(activity: Activity) { YouTubeAuth.startLogin(activity) { refreshAccount() } }
 
     fun logout() {
+        resetHomeFeed()
         accountJob?.cancel(); homeJob?.cancel(); searchJob?.cancel(); suggestionJob?.cancel()
         homeGeneration++
         searchGeneration++
@@ -342,6 +394,7 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
                     AccountInfo(json.getString("name"), json.optString("handle"), json.optString("photo").takeIf { it.startsWith("https://") }, true)
                 }
                 _account.value = result
+                resetHomeFeed()
                 _state.update { it.copy(accountError = null) }
                 loadHome(force = true)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -434,6 +487,14 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         rememberQuery(accountScope, query)
         searchJob = scope.launch {
             try {
+                if (!directVideo && type in listOf(YouTubeSearchType.SONGS, YouTubeSearchType.VIDEOS)) {
+                    val saved = withContext(Dispatchers.IO) { memo.read(searchCacheKey(query, type), 5 * 60_000) }
+                    if (generation != searchGeneration || accountScope != OnlineHomeCache.scope(context)) return@launch
+                    val cachedSongs = saved?.optJSONArray("songs")?.songs().orEmpty()
+                    if (cachedSongs.isNotEmpty()) {
+                        _state.update { it.copy(results = cachedSongs, correctedQuery = saved?.optString("corrected").orEmpty()) }
+                    }
+                }
                 val result = withContext(Dispatchers.IO) {
                     val page = if (directVideo) {
                         YouTubeCatalog.Results(songs = OnlineAudio.searchPage(query).songs.map(::song))
@@ -554,9 +615,10 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     }
     private fun recentQueries(key: String): List<String> = runCatching { JSONArray(historyPreferences.getString(key, "[]")).strings() }.getOrDefault(emptyList())
     private fun rememberQuery(key: String, value: String) { historyPreferences.edit().putString(key, JSONArray((listOf(value) + recentQueries(key)).distinct().take(20)).toString()).apply() }
-    private fun playlist(value: YouTubeMusicClient.PlaylistItem) = OnlinePlaylist(value.id, value.title, value.subtitle, value.thumbnailUrl)
+    private fun playlist(value: YouTubeMusicClient.PlaylistItem) =
+        OnlinePlaylist(value.id, value.title, value.subtitle, YouTubeArtworkUrl.upgrade(value.thumbnailUrl) ?: value.thumbnailUrl)
     private fun song(value: OnlineTrack) = Song("yt:${value.uri.lastPathSegment}", value.title, value.artist, value.album, value.duration,
-        value.uri.toString(), OnlineAudio.imageUrl(value.uri).takeIf { it.startsWith("https://") }, format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0)
+        value.uri.toString(), YouTubeArtworkUrl.upgrade(OnlineAudio.imageUrl(value.uri)), format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0)
     private fun JSONArray.strings() = (0 until length()).map { optString(it) }.filter { it.isNotBlank() }
     private fun songsJson(songs: List<Song>) = JSONArray().apply { songs.forEach {
         put(JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist).put("duration", it.durationMs).put("uri", it.mediaUri).put("art", it.artworkUri.orEmpty()).put("date", it.dateAdded))
@@ -564,7 +626,7 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     private fun JSONArray.songs() = (0 until length()).mapNotNull { index ->
         runCatching { val row = getJSONObject(index); val uri = row.getString("uri"); require(uri.startsWith("yangyoutube://"));
             Song(row.getString("id"), row.getString("title"), row.getString("artist"), "YouTube", row.optLong("duration"), uri,
-                row.optString("art").takeIf { it.startsWith("https://") }, format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0, dateAdded = row.optLong("date"))
+                YouTubeArtworkUrl.upgrade(row.optString("art")), format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0, dateAdded = row.optLong("date"))
         }.getOrNull()
     }
 }

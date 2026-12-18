@@ -10,6 +10,8 @@ public final class YinProtocol {
     public static final String DESCRIPTOR = "local.v60.player.YIN_AUDIO_V1";
     public static final int VERSION = 1;
     public static final int HELLO = 1, OPEN = 2, STATE = 3, STATUS = 4, EOS = 5, CLOSE = 6;
+    public static final int OPEN_DOP = 7, SEEK = 8;
+    public static final int SET_BYPASS = 9, APPLY_PRESET = 10;
     public static final String MEDIA_BUTTON_BINDER = "mediaButtons";
     public static final String MEDIA_BUTTON_DESCRIPTOR = "com.yang.player.YIN_MEDIA_BUTTON_V1";
     public static final int MEDIA_BUTTON = IBinder.FIRST_CALL_TRANSACTION;

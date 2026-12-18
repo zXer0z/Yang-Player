@@ -58,24 +58,107 @@ class OnlineMetadata private constructor(private val context: Context) {
         return editor.commit()
     }
 
+    private fun storeArtwork(song: Song, bytes: ByteArray): File {
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }.take(16)
+        val file = File(context.filesDir, "completed_artwork/${key(song)}-$hash.jpg")
+        file.parentFile?.mkdirs()
+        writeAtomic(file, bytes)
+        return file
+    }
+
+    private fun deleteSavedArtwork(song: Song) {
+        val saved = JSONObject(readSavedJson(song) ?: "{}").optString("artwork")
+        if (saved.isBlank()) return
+        val file = File(saved)
+        if (file.canonicalFile.parentFile == File(context.filesDir, "completed_artwork").canonicalFile) file.delete()
+    }
+
+    private fun savedRecord(song: Song): JSONObject {
+        val saved = JSONObject(readSavedJson(song) ?: "{}")
+        if (!saved.has("original")) {
+            val id = Uri.parse(song.mediaUri).lastPathSegment.orEmpty()
+            val art = if (song.isOnline && song.artworkUri?.startsWith("file:") == true && id.matches(Regex("[A-Za-z0-9_-]{11}")))
+                "https://i.ytimg.com/vi/$id/hqdefault.jpg" else song.artworkUri.orEmpty()
+            saved.put("original", JSONObject().put("title", song.title).put("artist", song.artist)
+                .put("album", song.album).put("artwork", art))
+        }
+        return saved
+    }
+
     fun apply(song: Song): Song {
-        if (song.isOnline) return song
         val raw = readSavedJson(song) ?: return song
         val saved = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
-        val customTitle = saved.optString("title").takeIf { it.isNotBlank() } ?: song.title
-        val customArtist = saved.optString("artist").takeIf { it.isNotBlank() } ?: song.artist
-        val customAlbum = saved.optString("album").takeIf { it.isNotBlank() } ?: song.album
+        val original = saved.optJSONObject("original")
+        val customTitle = saved.optString("title").takeIf { it.isNotBlank() } ?: original?.optString("title") ?: song.title
+        val customArtist = saved.optString("artist").takeIf { it.isNotBlank() } ?: original?.optString("artist") ?: song.artist
+        val customAlbum = saved.optString("album").takeIf { it.isNotBlank() } ?: original?.optString("album") ?: song.album
         val cover = saved.optString("artwork").takeIf { it.isNotBlank() && File(it).isFile }
         return song.copy(
             title = customTitle,
             artist = customArtist,
             album = customAlbum,
-            artworkUri = cover?.let { Uri.fromFile(File(it)).toString() } ?: song.artworkUri
+            artworkUri = cover?.let { Uri.fromFile(File(it)).toString() } ?: original?.optString("artwork")?.takeIf(String::isNotBlank) ?: song.artworkUri
         )
     }
 
+    /** Conservative automatic lookup for original YouTube recordings only. */
+    suspend fun prepareYouTube(song: Song): Song = withContext(Dispatchers.IO) {
+        if (!song.isOnline) return@withContext song
+        if (savedRecord(song).optBoolean("manual")) return@withContext apply(song)
+        val identity = YouTubeIdentity.original(song.title, song.artist) ?: return@withContext song
+        val attemptKey = "youtube_lookup:" + key(song)
+        if (System.currentTimeMillis() - prefs.getLong(attemptKey, 0) < 24 * 60 * 60 * 1000L) return@withContext apply(song)
+        var failed = false
+        suspend fun lookup(kind: CompletionKind, toleranceMs: Long): MetadataMatch? {
+            return try {
+                search("${identity.first} ${identity.second}", kind, song).firstOrNull {
+                    YouTubeIdentity.key(it.title) == YouTubeIdentity.key(identity.first) &&
+                        YouTubeIdentity.key(it.artist) == YouTubeIdentity.key(identity.second) &&
+                        song.durationMs > 0 && it.durationMs > 0 && abs(song.durationMs - it.durationMs) <= toleranceMs
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { failed = true; null }
+        }
+        if (apply(song).artworkUri == song.artworkUri) {
+            lookup(CompletionKind.ARTWORK, 10_000L)?.let { match ->
+                try {
+                    val bytes = fetch(match.artwork, 8 * 1024 * 1024, artwork = true)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096)
+                    writeLock.withLock {
+                        val saved = savedRecord(song)
+                        if (saved.optBoolean("manual")) return@withLock
+                        val file = storeArtwork(song, bytes)
+                        saved.put("artwork", file.absolutePath)
+                        check(writeSavedJson(song, saved.toString()))
+                        revision.value++
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { failed = true }
+            }
+        }
+        val lyrics = LyricsRepository(context)
+        if (!savedRecord(song).optBoolean("manualLyrics") && lyrics.load(song) == null) {
+            lookup(CompletionKind.LYRICS, 3_000L)?.let { match ->
+                try {
+                    writeLock.withLock {
+                        val saved = savedRecord(song)
+                        if (!saved.optBoolean("manual") && !saved.optBoolean("manualLyrics") && lyrics.load(song) == null) {
+                            lyrics.saveOnline(song, match.lyrics)
+                            revision.value++
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { failed = true }
+            }
+        }
+        if (!failed) prefs.edit().putLong(attemptKey, System.currentTimeMillis()).apply()
+        apply(song)
+    }
+
     fun hasCustomArtwork(song: Song): Boolean {
-        if (song.isOnline) return false
         val raw = readSavedJson(song) ?: return false
         val saved = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
         val cover = saved.optString("artwork")
@@ -83,8 +166,8 @@ class OnlineMetadata private constructor(private val context: Context) {
     }
 
     fun hasCustomChanges(song: Song): Boolean {
-        if (song.isOnline) return false
-        return prefs.contains(key(song)) || pathKey(song)?.let(prefs::contains) == true
+        val raw = readSavedJson(song) ?: return false
+        return runCatching { val row = JSONObject(raw); listOf("title", "artist", "album", "artwork").any(row::has) }.getOrDefault(false)
     }
 
     suspend fun hasArtwork(song: Song): Boolean = withContext(Dispatchers.IO) {
@@ -139,23 +222,19 @@ class OnlineMetadata private constructor(private val context: Context) {
         removeArtwork: Boolean = false
     ): String = writeLock.withLock {
         withContext(Dispatchers.IO) {
-            require(!song.isOnline) { "Esta opción es para canciones locales." }
             val k = key(song)
-            val saved = JSONObject(readSavedJson(song) ?: "{}")
+            val saved = savedRecord(song).put("manual", true)
             if (title.isNotBlank()) saved.put("title", title.trim())
             if (artist.isNotBlank()) saved.put("artist", artist.trim())
             if (album.isNotBlank()) saved.put("album", album.trim())
 
             if (removeArtwork) {
-                val file = File(context.filesDir, "completed_artwork/$k.jpg")
-                if (file.exists()) file.delete()
+                deleteSavedArtwork(song)
                 saved.remove("artwork")
             } else if (!artworkUriOrUrl.isNullOrBlank()) {
                 val existingArtwork = saved.optString("artwork")
                 val isSameLocal = existingArtwork.isNotBlank() && (artworkUriOrUrl == existingArtwork || artworkUriOrUrl == Uri.fromFile(File(existingArtwork)).toString())
                 if (!isSameLocal) {
-                    val file = File(context.filesDir, "completed_artwork/$k.jpg")
-                    file.parentFile?.mkdirs()
                     val bytes: ByteArray = if (artworkUriOrUrl.startsWith("http://") || artworkUriOrUrl.startsWith("https://")) {
                         fetch(artworkUriOrUrl, 8 * 1024 * 1024, artwork = true)
                     } else {
@@ -166,7 +245,7 @@ class OnlineMetadata private constructor(private val context: Context) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                     require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096) { "La imagen no es válida." }
-                    writeAtomic(file, bytes)
+                    val file = storeArtwork(song, bytes)
                     saved.put("artwork", file.absolutePath)
                 }
             }
@@ -180,11 +259,10 @@ class OnlineMetadata private constructor(private val context: Context) {
     suspend fun resetToOriginal(song: Song): String = writeLock.withLock {
         withContext(Dispatchers.IO) {
             val k = key(song)
-            val file = File(context.filesDir, "completed_artwork/$k.jpg")
-            if (file.exists()) file.delete()
-            val editor = prefs.edit().remove(k)
-            pathKey(song)?.let(editor::remove)
-            editor.commit()
+            deleteSavedArtwork(song)
+            val saved = savedRecord(song).put("manual", true)
+            listOf("title", "artist", "album", "artwork").forEach(saved::remove)
+            check(writeSavedJson(song, saved.toString()))
             revision.value++
             "Etiquetas restablecidas a las originales."
         }
@@ -201,6 +279,7 @@ class OnlineMetadata private constructor(private val context: Context) {
     suspend fun removeLyrics(song: Song): String = writeLock.withLock {
         withContext(Dispatchers.IO) {
             LyricsRepository(context).removeLyrics(song)
+            check(writeSavedJson(song, savedRecord(song).put("manualLyrics", true).toString()))
             revision.value++
             "Letra eliminada."
         }
@@ -208,9 +287,8 @@ class OnlineMetadata private constructor(private val context: Context) {
 
     suspend fun save(song: Song, match: MetadataMatch, kind: CompletionKind): String = writeLock.withLock {
         withContext(Dispatchers.IO) {
-            require(!song.isOnline) { "Esta opción es para canciones locales." }
             val k = key(song)
-            val saved = JSONObject(readSavedJson(song) ?: "{}")
+            val saved = savedRecord(song).put("manual", true)
             val message = when (kind) {
                 CompletionKind.METADATA -> {
                     if (match.title.isNotBlank()) saved.put("title", match.title.trim())
@@ -224,9 +302,7 @@ class OnlineMetadata private constructor(private val context: Context) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                     require(bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096) { "La imagen recibida no es válida." }
-                    val file = File(context.filesDir, "completed_artwork/$k.jpg")
-                    file.parentFile?.mkdirs()
-                    writeAtomic(file, bytes)
+                    val file = storeArtwork(song, bytes)
                     saved.put("artwork", file.absolutePath)
                     "Carátula guardada en Yang."
                 }
@@ -236,9 +312,7 @@ class OnlineMetadata private constructor(private val context: Context) {
                     "Letra guardada en Yang."
                 }
             }
-            if (kind != CompletionKind.LYRICS) {
-                require(writeSavedJson(song, saved.toString())) { "No se pudieron guardar los datos." }
-            }
+            require(writeSavedJson(song, saved.toString())) { "No se pudieron guardar los datos." }
             revision.value++
             message
         }

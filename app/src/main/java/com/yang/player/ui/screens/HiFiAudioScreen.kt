@@ -1,6 +1,5 @@
 package com.yang.player.ui.screens
 
-import android.content.Intent
 import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -8,8 +7,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -36,10 +34,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +45,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yang.player.audio.*
 import com.yang.player.model.PlayerState
+import com.yang.player.ui.components.YinBypassSegmentedControl
+import com.yang.player.ui.components.YinPresetsRow
 import com.yang.player.ui.theme.LocalArtworkAccent
 import java.util.Locale
 import kotlin.math.*
@@ -56,7 +55,8 @@ import kotlin.math.*
 fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
     val context = LocalContext.current
     val engine = remember { AudioEngineStore.get(context) }
-    val yin by remember { YinConnector.get(context) }.state.collectAsState()
+    val yinConnector = remember { YinConnector.get(context) }
+    val yin by yinConnector.state.collectAsState()
     val profiles by engine.profiles.collectAsState()
     val activeRoute by engine.route.collectAsState()
     val signal by engine.telemetry.collectAsState()
@@ -83,7 +83,7 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
         }
     }
 
-    // External Yin Engine Mode
+    // External Yin Engine Mode — Live Control Center
     if (yin.active || yin.ready) {
         Column(
             Modifier
@@ -91,28 +91,124 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(top = 24.dp, bottom = bottomContentPadding + 84.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text("Hi-Fi", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             com.yang.player.ui.components.YinConnectionVisual(yin.ready, playerState.isPlaying, accent)
             StudioAudioMonitor(playerState.isPlaying, accent)
+
+            // Card 1: Live Signal
             SoundCard {
-                Text(playerState.currentSong?.title ?: "Elige una canción", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                playerState.currentSong?.let { Text(it.audioQualityBadge, color = Color.White.copy(alpha = .55f), fontSize = 13.sp) }
-                val outputFormat = yin.output.lineSequence().firstOrNull().orEmpty()
-                if (outputFormat.isNotBlank()) Text(outputFormat, color = Color.White.copy(alpha = .7f), fontSize = 13.sp)
-                if (!yin.ready) Text(yin.message.ifBlank { "El audio espera a que Yin esté listo." }, color = accent, fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Señal en vivo", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    val liveTag = when {
+                        yin.dopActive -> "DoP"
+                        yin.dspBypass -> "BYPASS"
+                        yin.active -> "ACTIVO"
+                        else -> "LISTO"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (yin.dspBypass) Color(0xFFF59E0B).copy(alpha = 0.20f) else accent.copy(alpha = 0.18f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = liveTag,
+                            color = if (yin.dspBypass) Color(0xFFFBBF24) else accent,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Text(playerState.currentSong?.title ?: "Elige una canción", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                playerState.currentSong?.let {
+                    if (it.audioQualityBadge.isNotBlank()) {
+                        Text("Origen: ${it.audioQualityBadge}", color = Color.White.copy(alpha = .58f), fontSize = 12.5.sp)
+                    }
+                }
+                val routeText = listOf(yin.profileName, yin.deviceName).filter { it.isNotBlank() }.joinToString(" · ")
+                if (routeText.isNotBlank()) SignalMetaRow("Ruta", routeText)
+                val outText = when {
+                    yin.dopActive -> "${if (yin.dsdRate == 5644800) "DSD128" else "DSD64"} · DoP (${formatYinRate(yin.rate)} · ${pcmName(yin.encoding)})"
+                    yin.rate > 0 -> "${formatYinRate(yin.rate)} · ${pcmName(yin.encoding)}"
+                    else -> yin.message.ifBlank { "Esperando flujo de audio" }
+                }
+                SignalMetaRow("Salida", outText)
+                SignalMetaRow(
+                    "Modo",
+                    when {
+                        yin.dopActive -> "DoP Bit-Perfect"
+                        yin.direct -> "Directo HAL / ALSA"
+                        else -> "AudioTrack · Sistema"
+                    }
+                )
+                SignalMetaRow("Motor", yin.engine.ifBlank { "libjamesdsp" })
+                if (!yin.ready) {
+                    Text(yin.message.ifBlank { "El audio espera a que Yin esté listo." }, color = accent, fontSize = 12.sp)
+                }
             }
+
+            // Card 2: Live DSP & Presets Control
             SoundCard {
-                Text("Ajustes de sonido", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("Yin administra esta reproducción. Abre su panel para ajustar el ecualizador, la ganancia y la salida.", color = Color.White.copy(alpha = .6f), fontSize = 13.sp, lineHeight = 19.sp)
+                Text("Control en vivo de Yin", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                YinBypassSegmentedControl(
+                    bypass = yin.dspBypass,
+                    dopActive = yin.dopActive,
+                    accent = accent,
+                    onSelect = yinConnector::setDspBypass
+                )
+                if (!yin.dopActive && yin.effectsSummary.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Efectos activos", color = Color.White.copy(alpha = .45f), fontSize = 11.sp)
+                        Text(yin.effectsSummary, color = Color.White.copy(alpha = .88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                if (yin.presets.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Presets de Yin", color = Color.White.copy(alpha = .75f), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        if (yin.activePresetName.isNotBlank() && !yin.dspBypass && !yin.dopActive) {
+                            Text(yin.activePresetName, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    YinPresetsRow(
+                        presets = yin.presets,
+                        activePresetId = yin.activePresetId,
+                        dspBypass = yin.dspBypass,
+                        enabled = !yin.dopActive,
+                        accent = accent,
+                        onSelect = yinConnector::applyPreset
+                    )
+                }
+            }
+
+            // Card 3: Crossfade · SilkBlend
+            val crossfadeBlocked = if (yin.dopActive) {
+                "En pausa automática mientras reproduces DSD por DoP."
+            } else {
+                null
+            }
+            CrossfadeCard(accent = accent, blockedReason = crossfadeBlocked)
+            NextRoomCard(accent = accent, blockedReason = if (yin.dopActive) "No disponible durante DSD por DoP." else null)
+
+            // Card 4: Full Yin Studio Launch
+            SoundCard {
+                Text("Estudio Yin Control", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Abre Yin para editar el EQ de 15 bandas, AutoEq, ViPER DDC, Tube, Convolver IR y verificación ALSA/HAL.",
+                    color = Color.White.copy(alpha = .6f),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
                 Button(
-                    onClick = { context.packageManager.getLaunchIntentForPackage("local.v60.player")?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let(context::startActivity) },
+                    onClick = { yinConnector.openYinControl(context) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF111318))
                 ) {
-                    Text("Abrir controles de Yin", fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Abrir estudio completo en Yin", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -153,11 +249,14 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                    val displayBackend = if (isSelectedActive && signal.rate > 0) signal.backend
+                        else if (activeProfile.backend == OutputBackend.AAUDIO) "AAudio (Baja latencia)"
+                        else "Automático (AudioTrack)"
                     Text(
                         text = if (isSelectedActive && signal.rate > 0)
-                            "Hardware: ${signal.backend} · ${hz(signal.rate.toFloat())} · ${pcmName(signal.encoding)}"
+                            "Hardware: $displayBackend · ${hz(signal.rate.toFloat())} · ${pcmName(signal.encoding)}"
                         else
-                            "${activeProfile.backend.label} · ${hz(activeProfile.rate.toFloat())} · ${pcmName(activeProfile.encoding)}",
+                            "$displayBackend · ${hz(activeProfile.rate.toFloat())} · ${pcmName(activeProfile.encoding)}",
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium
@@ -215,69 +314,33 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
 
                             // Presets Row
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val presets = listOf("Plano", "Bajos", "Voces", "Agudos", "Acústico")
-                                presets.forEach { label ->
+                                standaloneEqPresets.forEach { preset ->
                                     OutlinedButton(
                                         onClick = {
-                                            val gains = when (label) {
-                                                "Bajos" -> listOf(4f, 3.5f, 2f, 0f, -1f, -1f, 0f, 0f, 1f, 1f)
-                                                "Voces" -> listOf(-2f, -1.5f, -0.5f, 0f, 2f, 3.5f, 3f, 1f, 0f, 0f)
-                                                "Agudos" -> listOf(-1f, -1f, 0f, 0f, 0f, 1f, 2f, 3.5f, 4f, 4.5f)
-                                                "Acústico" -> listOf(3f, 2f, 1f, 0f, 0f, 1f, 2f, 2.5f, 3f, 2f)
-                                                else -> List(10) { 0f }
-                                            }
-                                            save(draft.copy(eq = true, bands = defaultBands.mapIndexed { i, band -> band.copy(gain = gains[i]) }))
+                                            save(draft.copy(eq = true, bands = defaultBands.mapIndexed { i, band -> band.copy(gain = preset.gains[i]) }))
                                         },
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
-                                        Text(label, fontSize = 11.5.sp)
+                                        Text(preset.label, fontSize = 11.5.sp)
                                     }
                                 }
                             }
 
-                            // 10 Precision Vertical Faders
-                            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                val bandWidth = (maxWidth / 10).coerceAtLeast(30.dp)
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                                    draft.bands.forEachIndexed { index, band ->
-                                        Column(Modifier.width(bandWidth), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(
-                                                text = String.format(Locale.ROOT, "%+.1f", band.gain),
-                                                color = if (draft.eq && band.gain != 0f) accent else Color.White.copy(alpha = 0.35f),
-                                                fontSize = 9.sp,
-                                                fontWeight = if (band.gain != 0f) FontWeight.Bold else FontWeight.Normal,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            VerticalEqFader(
-                                                value = band.gain,
-                                                enabled = draft.eq,
-                                                label = "Banda ${hz(band.hz)}",
-                                                modifier = Modifier.fillMaxWidth().height(160.dp),
-                                                onValue = { gain ->
-                                                    draft = draft.copy(bands = draft.bands.toMutableList().also { it[index] = band.copy(gain = gain) })
-                                                    engine.preview(draft)
-                                                },
-                                                onFinished = { save() }
-                                            )
-                                            Text(
-                                                text = if (band.hz >= 1000) "${decimal(band.hz / 1000).removeSuffix(".0")}k" else band.hz.roundToInt().toString(),
-                                                color = Color.White.copy(alpha = 0.55f),
-                                                fontSize = 10.sp,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
+                            // 10 Precision Horizontal Faders
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                draft.bands.forEachIndexed { index, band ->
+                                    HorizontalEqRow(
+                                        band = band,
+                                        enabled = draft.eq,
+                                        accent = accent,
+                                        onValue = { gain ->
+                                            draft = draft.copy(bands = draft.bands.toMutableList().also { it[index] = band.copy(gain = gain) })
+                                            engine.preview(draft)
+                                        },
+                                        onFinished = { save() }
+                                    )
                                 }
-                            }
-
-                            // Zone Markers
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Graves", color = Color.White.copy(alpha = 0.4f), fontSize = 11.sp)
-                                Text("Medios", color = Color.White.copy(alpha = 0.4f), fontSize = 11.sp)
-                                Text("Agudos", color = Color.White.copy(alpha = 0.4f), fontSize = 11.sp)
                             }
 
                             // Quick Reset to 0 dB
@@ -368,11 +431,17 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
 
                     }
                     2 -> {
-                        // TAB 2: Salida & Driver
+                        // TAB 2: Salida
+                        val standaloneBackends = listOf(
+                            OutputBackend.AUDIO_TRACK to "Automático (AudioTrack)",
+                            OutputBackend.AAUDIO to "AAudio (Baja latencia)"
+                        )
+                        val selectedBackendLabel = standaloneBackends.firstOrNull { it.first == draft.backend }?.second
+                            ?: "Automático (AudioTrack)"
                         SoundCard {
                             Text("Motor de salida · ${selectedRoute.label}", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                            SoundChoice("Driver de audio", draft.backend.label, OutputBackend.entries.map { it.label }) { selected ->
-                                save(draft.copy(backend = OutputBackend.entries[selected]))
+                            SoundChoice("Motor de audio", selectedBackendLabel, standaloneBackends.map { it.second }) { selected ->
+                                save(draft.copy(backend = standaloneBackends[selected].first))
                             }
                             val rates = listOf(44100, 48000, 88200, 96000, 176400, 192000).filter { it <= selectedRoute.ceiling }
                             SoundChoice("Frecuencia", hz(draft.rate.toFloat()), rates.map { hz(it.toFloat()) }) {
@@ -391,6 +460,12 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
                                 save(draft.copy(bufferMs = buffers[it]))
                             }
                             Text("Un búfer menor reduce la latencia; un búfer mayor resiste mejor las interrupciones.", color = Color.White.copy(alpha = 0.4f), fontSize = 11.5.sp)
+                            Text(
+                                "Sin Yin Control, Android enruta el audio por el mezclador del sistema. Activa Yin Control para acceso directo ALSA/Quad DAC y DoP.",
+                                color = accent.copy(alpha = 0.80f),
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
                         }
 
                         // Live Telemetry
@@ -420,6 +495,154 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
                         }
                     }
                 }
+            }
+        }
+
+        // Crossfade · SilkBlend
+        CrossfadeCard(accent = accent, blockedReason = null)
+        NextRoomCard(accent = accent, blockedReason = null)
+    }
+}
+
+@Composable
+private fun CrossfadeCard(accent: Color, blockedReason: String?) {
+    val context = LocalContext.current
+    val store = remember { CrossfadeStore.get(context) }
+    val config by store.config.collectAsState()
+
+    SoundCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Crossfade · SilkBlend", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (config.enabled) "Cruce suave de ${config.durationSec} s · ${config.curve.label}"
+                    else "Transición continua entre pistas y streaming de YouTube",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 12.sp
+                )
+            }
+            Switch(
+                checked = config.enabled,
+                onCheckedChange = { store.save(config.copy(enabled = it)) },
+                colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color(0xFF121317))
+            )
+        }
+
+        if (config.enabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Duración del cruce", color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("${config.durationSec} s", color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Slider(
+                    value = config.durationSec.toFloat(),
+                    onValueChange = { store.save(config.copy(durationSec = it.roundToInt())) },
+                    valueRange = CrossfadeConfig.MIN_DURATION_SEC.toFloat()..CrossfadeConfig.MAX_DURATION_SEC.toFloat(),
+                    steps = CrossfadeConfig.MAX_DURATION_SEC - CrossfadeConfig.MIN_DURATION_SEC - 1,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CrossfadeCurve.entries.forEach { curve ->
+                    FilterChip(
+                        selected = config.curve == curve,
+                        onClick = { store.save(config.copy(curve = curve)) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text(curve.label, fontSize = 12.sp, maxLines = 1) },
+                        colors = soundChipColors()
+                    )
+                }
+            }
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Mezclar al saltar canción",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = config.manualSkipFade,
+                    onCheckedChange = { store.save(config.copy(manualSkipFade = it)) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color(0xFF121317))
+                )
+            }
+
+            Text(
+                text = blockedReason ?: "Pre-carga la siguiente pista de YouTube para cruzar sin cortes.",
+                color = if (blockedReason != null) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.50f),
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun NextRoomCard(accent: Color, blockedReason: String?) {
+    val context = LocalContext.current
+    val store = remember { NextRoomStore.get(context) }
+    val config by store.config.collectAsState()
+    val pct = (config.intensity * 100f).roundToInt()
+
+    SoundCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Efecto otro cuarto", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (config.enabled) "Puerta cerrada · $pct% de aislamiento"
+                    else "Suena como música detrás de una pared o puerta cerrada",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 12.sp
+                )
+            }
+            Switch(
+                checked = config.enabled,
+                onCheckedChange = { store.save(config.copy(enabled = it)) },
+                colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color(0xFF121317))
+            )
+        }
+
+        if (config.enabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Grosor de pared", color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("$pct%", color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Slider(
+                    value = config.intensity,
+                    onValueChange = { store.save(config.copy(intensity = it)) },
+                    valueRange = NextRoomConfig.MIN_INTENSITY..NextRoomConfig.MAX_INTENSITY,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val presets = listOf(
+                    "Entreabierta" to 0.30f,
+                    "Puerta cerrada" to 0.65f,
+                    "Fiesta afuera" to 0.90f
+                )
+                presets.forEach { (label, level) ->
+                    val selected = kotlin.math.abs(config.intensity - level) < 0.04f
+                    FilterChip(
+                        selected = selected,
+                        onClick = { store.save(config.copy(intensity = level)) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text(label, fontSize = 11.5.sp, maxLines = 1) },
+                        colors = soundChipColors()
+                    )
+                }
+            }
+
+            if (blockedReason != null) {
+                Text(
+                    text = blockedReason,
+                    color = Color(0xFFFBBF24),
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
             }
         }
     }
@@ -783,69 +1006,69 @@ private fun soundChipColors() = FilterChipDefaults.filterChipColors(
 )
 
 @Composable
-private fun VerticalEqFader(
-    value: Float,
+private fun SignalMetaRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.48f), fontSize = 12.5.sp, modifier = Modifier.width(56.dp))
+        Text(value, color = Color.White.copy(alpha = 0.88f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun HorizontalEqRow(
+    band: EqBand,
     enabled: Boolean,
-    label: String,
-    modifier: Modifier,
+    accent: Color,
     onValue: (Float) -> Unit,
     onFinished: () -> Unit
 ) {
-    val accent = LocalArtworkAccent.current
-    val latestChange by rememberUpdatedState(onValue)
-    val latestFinished by rememberUpdatedState(onFinished)
-    Canvas(
-        modifier
-            .semantics {
-                contentDescription = label
-                stateDescription = "${decimal(value)} decibelios"
-                progressBarRangeInfo = ProgressBarRangeInfo(value, -12f..12f, 95)
-                setProgress { requested ->
-                    if (enabled) {
-                        latestChange((requested * 4).roundToInt().div(4f).coerceIn(-12f, 12f))
-                        latestFinished()
-                        true
-                    } else false
-                }
-            }
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val inset = 12.dp.toPx()
-                    fun change(y: Float) {
-                        val gain = (12 - ((y - inset) / (size.height - inset * 2)).coerceIn(0f, 1f) * 24)
-                        latestChange((gain * 4).roundToInt() / 4f)
-                    }
-                    down.consume()
-                    change(down.position.y)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!pointer.pressed) {
-                                pointer.consume()
-                                break
-                            }
-                            change(pointer.position.y)
-                            pointer.consume()
-                        }
-                    } finally {
-                        latestFinished()
-                    }
-                }
-            }
+    val freqLabel = if (band.hz >= 1000f) "${decimal(band.hz / 1000f).removeSuffix(".0")}k Hz" else "${band.hz.roundToInt()} Hz"
+    Row(
+        modifier = Modifier.fillMaxWidth().height(34.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val x = size.width / 2
-        val inset = 12.dp.toPx()
-        val center = size.height / 2
-        val thumb = inset + (12 - value) / 24 * (size.height - inset * 2)
-        val tint = if (enabled) accent else Color.White.copy(alpha = 0.18f)
-        drawLine(Color.White.copy(alpha = 0.1f), Offset(x, inset), Offset(x, size.height - inset), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-        drawLine(Color.White.copy(alpha = 0.22f), Offset(x - 5.dp.toPx(), center), Offset(x + 5.dp.toPx(), center), 1.dp.toPx())
-        drawLine(tint.copy(alpha = 0.7f), Offset(x, center), Offset(x, thumb), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
-        drawCircle(tint, radius = 6.dp.toPx(), center = Offset(x, thumb))
-        drawCircle(if (enabled) Color.White else tint, radius = 2.dp.toPx(), center = Offset(x, thumb))
+        Text(
+            text = freqLabel,
+            color = Color.White.copy(alpha = if (enabled) 0.72f else 0.35f),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.width(52.dp)
+        )
+        Slider(
+            value = band.gain,
+            onValueChange = { raw ->
+                val stepped = (raw * 2f).roundToInt() / 2f
+                val snapped = if (abs(stepped) < 0.25f) 0f else stepped
+                onValue(snapped.coerceIn(-12f, 12f))
+            },
+            onValueChangeFinished = onFinished,
+            valueRange = -12f..12f,
+            steps = 47,
+            enabled = enabled,
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                inactiveTrackColor = Color.White.copy(alpha = 0.1f),
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+                disabledThumbColor = Color.White.copy(alpha = 0.25f),
+                disabledActiveTrackColor = Color.White.copy(alpha = 0.12f),
+                disabledInactiveTrackColor = Color.White.copy(alpha = 0.05f),
+                disabledActiveTickColor = Color.Transparent,
+                disabledInactiveTickColor = Color.Transparent
+            )
+        )
+        Text(
+            text = String.format(Locale.ROOT, "%+.1f", band.gain),
+            color = if (enabled && band.gain != 0f) accent else Color.White.copy(alpha = 0.40f),
+            fontSize = 11.5.sp,
+            fontWeight = if (band.gain != 0f) FontWeight.Bold else FontWeight.Normal,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(44.dp)
+        )
     }
 }
 
