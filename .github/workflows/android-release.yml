@@ -24,10 +24,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Instalar NDK 27.2.12479018 y build-tools 36.0.0
-        run: sdkmanager "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-36"
+      - name: Instalar NDK 27.2.12479018, build-tools 36.0.0 y SDK 36
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-36"
 
       - uses: gradle/actions/setup-gradle@v4
 
