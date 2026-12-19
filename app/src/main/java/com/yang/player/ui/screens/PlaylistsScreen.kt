@@ -69,6 +69,7 @@ fun PlaylistsScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val accent = LocalArtworkAccent.current
+    val overlaySurface = LocalOverlaySurface.current
     val store = remember { PlaylistStore.get(context) }
     val userPlaylistsRaw by store.playlists.collectAsState(initial = emptyList())
 
@@ -76,7 +77,7 @@ fun PlaylistsScreen(
     val libraryMap = remember(songs) { songs.associateBy { it.id } }
 
     // Unified User Playlists
-    val userPlaylists = remember(userPlaylistsRaw, libraryMap) {
+    val userPlaylists = remember(userPlaylistsRaw, libraryMap, accent, overlaySurface) {
         userPlaylistsRaw.map { lp ->
             val updatedSongs = lp.songs.map { libraryMap[it.id] ?: it }
             val covers = updatedSongs.mapNotNull { it.artworkUri }.distinct().take(4)
@@ -88,7 +89,7 @@ fun PlaylistsScreen(
                 songs = updatedSongs,
                 category = SmartCategory.USER,
                 isSmart = false,
-                gradientColors = listOf(Color(0xFF232730), Color(0xFF14161C)),
+                gradientColors = listOf(accent.copy(alpha = 0.28f), overlaySurface),
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
                 coverArtworks = covers
             )
@@ -539,7 +540,7 @@ private fun PlaylistsHeroCard(
                 Brush.horizontalGradient(
                     colors = listOf(
                         playlist.gradientColors.first().copy(alpha = 0.35f),
-                        Color(0xFF151821)
+                        LocalOverlaySurface.current
                     )
                 )
             )
@@ -648,7 +649,7 @@ private fun PlaylistCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(SurfaceCard)
+            .background(Color.White.copy(alpha = 0.055f))
             .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(20.dp))
             .clickable { onClick() }
             .padding(12.dp)
@@ -901,7 +902,7 @@ private fun PlaylistDetailScreen(
                         DropdownMenu(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false },
-                            modifier = Modifier.background(SurfaceElevated)
+                            modifier = Modifier.background(LocalOverlaySurface.current)
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Renombrar playlist", color = TextWhite) },
@@ -961,7 +962,7 @@ private fun PlaylistDetailScreen(
                         Brush.verticalGradient(
                             listOf(
                                 playlist.gradientColors.first().copy(alpha = 0.35f),
-                                SurfaceCard
+                                Color.White.copy(alpha = 0.055f)
                             )
                         )
                     )
@@ -1145,7 +1146,7 @@ private fun EmptyPlaylistsNotice(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(SurfaceCard)
+            .background(Color.White.copy(alpha = 0.055f))
             .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(20.dp))
             .padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1224,7 +1225,7 @@ private fun RenamePlaylistDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceElevated,
+        containerColor = LocalOverlaySurface.current,
         shape = RoundedCornerShape(22.dp),
         title = { Text(text = "Renombrar Playlist", color = TextWhite, fontWeight = FontWeight.Bold) },
         text = {
@@ -1271,7 +1272,7 @@ private fun DeletePlaylistDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceElevated,
+        containerColor = LocalOverlaySurface.current,
         shape = RoundedCornerShape(22.dp),
         title = { Text(text = "Eliminar Playlist", color = TextWhite, fontWeight = FontWeight.Bold) },
         text = {

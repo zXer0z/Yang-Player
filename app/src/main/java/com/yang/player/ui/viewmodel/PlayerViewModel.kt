@@ -185,14 +185,50 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
-    val favoriteSongs: StateFlow<List<Song>> = combine(_allSongs, online.knownTracks, history.profile, cloudMode, _cloudStarredIds) { songs, known, profile, cloud, starred ->
-        (if (cloud) songs else songs + known).distinctBy { it.id }.filter {
-            it.id in profile.favoriteIds || (cloud && it.id in starred)
-        }.sortedWith(compareByDescending<Song> { profile.tracks[it.id]?.lastPlayedAt ?: 0L }.thenBy { it.title })
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allFavoriteIds: StateFlow<Set<String>> = combine(history.profile, _cloudStarredIds) { profile, starred ->
+        profile.favoriteIds + starred
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
     val youtubeFavoriteSongs: StateFlow<List<Song>> = combine(online.knownTracks, history.profile) { tracks, profile ->
-        tracks.filter { it.id in profile.favoriteIds }
+        val fromKnown = tracks.filter { it.id in profile.favoriteIds }
+        val knownIds = fromKnown.mapTo(mutableSetOf()) { it.id }
+        val fromSnapshots = profile.tracks.entries.mapNotNull { (id, stats) ->
+            if (id in profile.favoriteIds && id !in knownIds && stats.resolvedSource(id) == com.yang.player.data.ListeningSource.YOUTUBE) {
+                stats.toSongOrNull(id)
+            } else null
+        }
+        (fromKnown + fromSnapshots)
+            .sortedWith(compareByDescending<Song> { profile.tracks[it.id]?.lastPlayedAt ?: 0L }.thenBy { it.title })
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val favoriteSongs: StateFlow<List<Song>> = combine(
+        _allSongs,
+        online.knownTracks,
+        history.profile,
+        _librarySource,
+        _cloudStarredIds
+    ) { songs, known, profile, source, starred ->
+        val candidates = when (source) {
+            LibrarySource.YOUTUBE -> {
+                val fromKnown = known.filter { it.id in profile.favoriteIds }
+                val knownIds = fromKnown.mapTo(mutableSetOf()) { it.id }
+                val fromSnapshots = profile.tracks.entries.mapNotNull { (id, stats) ->
+                    if (id in profile.favoriteIds && id !in knownIds && stats.resolvedSource(id) == com.yang.player.data.ListeningSource.YOUTUBE) {
+                        stats.toSongOrNull(id)
+                    } else null
+                }
+                fromKnown + fromSnapshots
+            }
+            LibrarySource.NAVIDROME -> songs.filter {
+                it.id in profile.favoriteIds || it.id in starred
+            }
+            LibrarySource.DEVICE -> songs.filter {
+                it.id in profile.favoriteIds && !it.isOnline && !it.mediaUri.startsWith(ServerLibrary.SCHEME)
+            }
+        }
+        candidates.distinctBy { it.id }
+            .sortedWith(compareByDescending<Song> { profile.tracks[it.id]?.lastPlayedAt ?: 0L }.thenBy { it.title })
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     internal val youtubeHistory = combine(online.knownTracks, history.profile) { tracks, profile ->
         tracks.mapNotNull { song ->
             val stats = profile.tracks[song.id]?.takeIf { it.lastPlayedAt > 0 } ?: return@mapNotNull null
@@ -464,11 +500,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun moveQueueItem(from: Int, to: Int) = playerController.moveQueueItem(from, to)
 
     fun toggleFavorite(song: Song) {
-        val wasFav = song.id in history.profile.value.favoriteIds || (_cloudMode.value && song.id in _cloudStarredIds.value)
+        val wasFav = song.id in history.profile.value.favoriteIds ||
+            (song.mediaUri.startsWith(ServerLibrary.SCHEME) && song.id in _cloudStarredIds.value)
+        val targetFav = !wasFav
         online.rememberSong(song)
+        history.recordMetadata(song)
         history.toggleFavorite(song.id)
-        if (_cloudMode.value && song.mediaUri.startsWith(ServerLibrary.SCHEME)) {
-            val targetFav = !wasFav
+        if (song.mediaUri.startsWith(ServerLibrary.SCHEME)) {
             _cloudStarredIds.value = if (targetFav) _cloudStarredIds.value + song.id else _cloudStarredIds.value - song.id
             val trackId = ServerLibrary.trackId(song.mediaUri)
             if (trackId != null) {
@@ -479,6 +517,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+        }
+        if (song.isOnline) {
+            online.syncLike(song, targetFav)
         }
         refreshHomeRecommendations()
     }

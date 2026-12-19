@@ -43,6 +43,10 @@ import com.yang.player.ui.viewmodel.PlayerViewModel
 @UnstableApi
 @Composable
 fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () -> Unit, onRescan: () -> Unit, onCheckUpdates: () -> Unit = {}) {
+    val librarySource by viewModel.librarySource.collectAsState()
+    val youtubeHistory by viewModel.youtubeHistory.collectAsState()
+    val youtubePrefs by viewModel.online.preferences.collectAsState()
+    val known by viewModel.online.knownTracks.collectAsState()
     val account by viewModel.online.account.collectAsState()
     val youtubeVideoEnabled by viewModel.youtubeVideoEnabled.collectAsState()
     val songs by viewModel.allSongs.collectAsState()
@@ -72,20 +76,26 @@ fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () 
         return
     }
     if (page == "statistics") {
-        val known by viewModel.online.knownTracks.collectAsState()
         LaunchedEffect(Unit) { viewModel.refreshHomeRecommendations() }
-        StatisticsScreen((songs + known).distinctBy { it.id }, bottomContentPadding, onBack = { back() },
-            onPlay = { viewModel.playSong(it); viewModel.showFullPlayer() })
+        val initialFilter = when (librarySource) {
+            com.yang.player.model.LibrarySource.YOUTUBE -> com.yang.player.data.ListeningSource.YOUTUBE
+            com.yang.player.model.LibrarySource.NAVIDROME -> com.yang.player.data.ListeningSource.NAVIDROME
+            com.yang.player.model.LibrarySource.DEVICE -> com.yang.player.data.ListeningSource.LOCAL
+        }
+        StatisticsScreen(
+            songs = (songs + known).distinctBy { it.id },
+            initialFilter = initialFilter,
+            bottomPadding = bottomContentPadding,
+            onBack = { back() },
+            onPlay = {
+                if (it.isOnline) viewModel.playYouTubeSearchSong(it) else viewModel.playSong(it)
+                viewModel.showFullPlayer()
+            }
+        )
         return
     }
     if (page == "account") {
-        Column(Modifier.fillMaxSize()) {
-            TextButton(onClick = { back() }, modifier = Modifier.padding(start = 8.dp)) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, tint = accent)
-                Text("Volver a Tú", color = accent, modifier = Modifier.padding(start = 8.dp))
-            }
-            AccountScreen(viewModel.online, bottomContentPadding)
-        }
+        AccountScreen(viewModel.online, bottomContentPadding, onBack = { back() })
         return
     }
     if (page == "appearance") {
@@ -99,10 +109,22 @@ fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () 
     }
     Column(Modifier.fillMaxSize()) {
         if (page.isNotBlank()) {
+            val sourceLabel = when (librarySource) {
+                com.yang.player.model.LibrarySource.YOUTUBE -> "YouTube"
+                com.yang.player.model.LibrarySource.NAVIDROME -> "Navidrome"
+                com.yang.player.model.LibrarySource.DEVICE -> "Local"
+            }
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver", tint = accent) }
-                Text(when (page) { "albums" -> "Álbumes"; "artists" -> "Artistas"; else -> "Favoritos" },
-                    color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when (page) { "albums" -> "Álbumes"; "artists" -> "Artistas"; else -> "Favoritos" },
+                        color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold
+                    )
+                    if (page == "favorites") {
+                        Text(sourceLabel, color = accent.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState,
@@ -123,9 +145,15 @@ fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () 
                     }
                     Spacer(Modifier.height(24.dp))
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = 0.045f)).padding(vertical = 18.dp)) {
-                        LibraryStat(songs.size, "Canciones", Modifier.weight(1f), onSongs)
-                        LibraryStat(albums.size, "Álbumes", Modifier.weight(1f)) { page = "albums" }
-                        LibraryStat(favorites.size, "Favoritos", Modifier.weight(1f)) { page = "favorites" }
+                        if (librarySource == com.yang.player.model.LibrarySource.YOUTUBE) {
+                            LibraryStat(youtubeHistory.size, "Historial", Modifier.weight(1f)) { page = "statistics" }
+                            LibraryStat(youtubePrefs.watchLater.size, "Más tarde", Modifier.weight(1f), onSongs)
+                            LibraryStat(favorites.size, "Favoritos", Modifier.weight(1f)) { page = "favorites" }
+                        } else {
+                            LibraryStat(songs.size, "Canciones", Modifier.weight(1f), onSongs)
+                            LibraryStat(albums.size, "Álbumes", Modifier.weight(1f)) { page = "albums" }
+                            LibraryStat(favorites.size, "Favoritos", Modifier.weight(1f)) { page = "favorites" }
+                        }
                     }
                     YouSection("Tu biblioteca")
                     Column(Modifier.clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = 0.035f))) {
@@ -186,10 +214,15 @@ fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () 
                 }
             } else {
                 if (page == "favorites") {
-                    if (tracks.isEmpty()) item { EmptyLibrary(if (page == "favorites") "Guarda canciones con el corazón para verlas aquí." else "Todavía no hay canciones aquí.") }
+                    if (tracks.isEmpty()) item { EmptyLibrary("Guarda canciones con el corazón para verlas aquí.") }
                     items(tracks, key = { it.id }) { song ->
-                        SongListItem(song, song.id == player.currentSong?.id, onClick = { viewModel.playSong(song, tracks) },
-                            onOptionsClick = { options = song }, isPlaybackActive = player.isPlaying)
+                        SongListItem(
+                            song,
+                            song.id == player.currentSong?.id,
+                            onClick = { if (song.isOnline) viewModel.playOnlineSong(song, tracks) else viewModel.playSong(song, tracks) },
+                            onOptionsClick = { options = song },
+                            isPlaybackActive = player.isPlaying
+                        )
                     }
                 } else if (page == "albums") {
                     if (albums.isEmpty()) item { EmptyLibrary("Los álbumes aparecerán cuando agregues música con sus etiquetas.") }

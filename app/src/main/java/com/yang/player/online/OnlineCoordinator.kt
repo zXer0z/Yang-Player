@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,12 +32,12 @@ data class OnlinePlaylist(val id: String, val title: String, val subtitle: Strin
 data class OnlineShelf(val title: String, val songs: List<Song>, val playlists: List<OnlinePlaylist>)
 internal enum class YouTubeDiscovery(val label: String, val query: String) {
     VIDEOS("Videos", "videos populares entretenimiento Perú"),
-    MUSIC("Música", "videoclips oficiales música latina"),
-    OTHER("Otros", "documentales cortos ciencia curiosidades en español")
+    MUSIC("Música", "videoclips oficiales música latina")
 }
 data class OnlineState(
-    val query: String = "", val suggestions: List<String> = emptyList(), val results: List<Song> = emptyList(),
-    val searchType: YouTubeSearchType = YouTubeSearchType.VIDEOS,
+    val query: String = "", val suggestions: List<String> = emptyList(), val recentQueries: List<String> = emptyList(),
+    val results: List<Song> = emptyList(),
+    val searchType: YouTubeSearchType = YouTubeSearchType.SONGS,
     val resultChannels: List<YouTubeChannel> = emptyList(), val resultPlaylists: List<OnlinePlaylist> = emptyList(),
     val shelves: List<OnlineShelf> = emptyList(), val playlists: List<OnlinePlaylist> = emptyList(),
     val searching: Boolean = false, val loadingHome: Boolean = false,
@@ -69,7 +70,7 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     val account = _account.asStateFlow()
     private val _accountBusy = MutableStateFlow(false)
     val accountBusy = _accountBusy.asStateFlow()
-    private val _state = MutableStateFlow(OnlineState())
+    private val _state = MutableStateFlow(OnlineState(recentQueries = recentQueries(OnlineHomeCache.scope(context))))
     val state = _state.asStateFlow()
     private var homeJob: Job? = null
     private var searchJob: Job? = null
@@ -79,28 +80,79 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
     private var homeGeneration = 0L
     private var homeHistorySnapshot: List<YouTubeHistoryItem>? = null
     private var homeFeatured: Song? = null
+    private var activeDiscoveryQuery: String? = null
     private var refreshHomeDiscovery = false
     private val homeRecommendations = java.util.concurrent.ConcurrentHashMap<String, List<Song>>()
 
-    internal fun homeHistory(history: List<YouTubeHistoryItem>): List<YouTubeHistoryItem> =
-        homeHistorySnapshot ?: history.toList().also { homeHistorySnapshot = it }
+    internal fun homeHistory(history: List<YouTubeHistoryItem>): List<YouTubeHistoryItem> {
+        val current = homeHistorySnapshot
+        if (current.isNullOrEmpty() && history.isNotEmpty()) {
+            return history.toList().also { homeHistorySnapshot = it }
+        }
+        return current ?: history.toList().also { homeHistorySnapshot = it }
+    }
 
     internal fun resetHomeFeed() {
         homeHistorySnapshot = null
         homeFeatured = null
+        activeDiscoveryQuery = null
         homeRecommendations.clear()
         refreshHomeDiscovery = true
     }
 
-    internal fun featuredHomeSong(candidates: List<Song>): Song? =
-        homeFeatured ?: candidates.firstOrNull()?.also { homeFeatured = it }
+    internal fun featuredHomeSong(candidates: List<Song>, recentIds: Set<String> = emptySet()): Song? {
+        val existing = homeFeatured
+        if (existing != null && candidates.any { it.id == existing.id }) return existing
+        val lastId = personalPreferences.getString(KEY_LAST_FEATURED, null)
+        val picked = selectFeaturedSong(candidates, recentIds, lastId) ?: return null
+        homeFeatured = picked
+        personalPreferences.edit().putString(KEY_LAST_FEATURED, picked.id).apply()
+        return picked
+    }
 
     internal suspend fun homeDiscovery(): List<Song> {
         val key = "${OnlineHomeCache.scope(context)}:discovery"
-        return homeRecommendations[key] ?: discover(YouTubeDiscovery.MUSIC, refreshHomeDiscovery).also {
-            homeRecommendations[key] = it
-            refreshHomeDiscovery = false
+        homeRecommendations[key]?.let { return it }
+        val query = activeDiscoveryQuery ?: run {
+            val prev = personalPreferences.getString(KEY_LAST_DISCOVERY_QUERY, null)
+            val pool = DISCOVERY_QUERIES.filter { it != prev }.ifEmpty { DISCOVERY_QUERIES }
+            pool.random().also {
+                activeDiscoveryQuery = it
+                personalPreferences.edit().putString(KEY_LAST_DISCOVERY_QUERY, it).apply()
+            }
         }
+        val tracks = discoverQuery("discovery_q:$query", query, refreshHomeDiscovery).shuffled()
+        refreshHomeDiscovery = false
+        homeRecommendations[key] = tracks
+        return tracks
+    }
+
+    internal suspend fun homeMusicPicks(history: List<YouTubeHistoryItem>): List<Song> {
+        val seeds = selectMusicSeeds(history)
+        if (seeds.isEmpty()) return emptyList()
+        val key = "${OnlineHomeCache.scope(context)}:musicPicks:${seeds.joinToString(",") { it.id }}"
+        homeRecommendations[key]?.let { return it }
+        val playedIds = history.mapTo(mutableSetOf()) { it.song.id }
+        val perSeed = coroutineScope {
+            seeds.map { seed ->
+                async(Dispatchers.IO) {
+                    try {
+                        recommendSearchQueue(seed, excludedIds = playedIds)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+        }
+        val merged = interleaveDistinct(perSeed)
+        val unheard = merged.filter { it.id !in playedIds }
+        val ordered = (unheard + merged.filter { it.id in playedIds }).distinctBy(Song::id)
+        if (ordered.isNotEmpty()) {
+            homeRecommendations[key] = ordered
+        }
+        return ordered
     }
 
     internal suspend fun homePicks(seed: Song, music: Boolean): List<Song> {
@@ -109,7 +161,7 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
             .also { homeRecommendations[key] = it }
     }
     private var nextSearchPage: Page? = null
-    private var activeSearchType = YouTubeSearchType.VIDEOS
+    private var activeSearchType = YouTubeSearchType.SONGS
     private val personalPreferences = context.getSharedPreferences("youtube_experience", Context.MODE_PRIVATE)
     private val _preferences = MutableStateFlow(readPreferences())
     internal val preferences = _preferences.asStateFlow()
@@ -245,9 +297,17 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
 
     fun rememberSong(song: Song) {
         if (!song.isOnline || _knownTracks.value.firstOrNull() == song) return
-        val songs = (listOf(song) + _knownTracks.value).distinctBy { it.id }.take(300)
+        val songs = (listOf(song) + _knownTracks.value).distinctBy { it.id }.take(1000)
         _knownTracks.value = songs
         historyPreferences.edit().putString("saved_tracks", songsJson(songs).toString()).apply()
+    }
+
+    fun syncLike(song: Song, liked: Boolean) {
+        if (!song.isOnline || !YouTubeAuth.isLoggedIn(context)) return
+        val videoId = song.id.removePrefix("yt:")
+        scope.launch(Dispatchers.IO) {
+            runCatching { YouTubeMusicClient.setLikeStatus(context, videoId, liked) }
+        }
     }
 
     suspend fun relatedVideos(seed: Song): List<Song> = withContext(Dispatchers.IO) {
@@ -345,13 +405,15 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         )
     }
 
-    internal suspend fun discover(category: YouTubeDiscovery, refresh: Boolean): List<Song> = withContext(Dispatchers.IO) {
-        val key = "discovery:${category.name}"
+    internal suspend fun discover(category: YouTubeDiscovery, refresh: Boolean): List<Song> =
+        discoverQuery("discovery:${category.name}", category.query, refresh)
+
+    private suspend fun discoverQuery(key: String, query: String, refresh: Boolean): List<Song> = withContext(Dispatchers.IO) {
         if (!refresh) {
             val cached = memo.read(key, 30 * 60 * 1000L)?.optJSONArray("songs")?.songs().orEmpty()
             if (cached.isNotEmpty()) return@withContext cached
         }
-        val tracks = OnlineAudio.search(category.query).map(::song).distinctBy { it.id }.take(24)
+        val tracks = OnlineAudio.search(query).map(::song).distinctBy { it.id }.take(24)
         if (tracks.isNotEmpty()) memo.write(key, JSONObject().put("songs", songsJson(tracks)))
         tracks
     }
@@ -376,7 +438,10 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         _accountBusy.value = false
         _account.value = AccountInfo()
         _state.value = OnlineState()
-        YouTubeAuth.logout(context) { loadHome(force = true) }
+        YouTubeAuth.logout(context) {
+            _state.update { it.copy(recentQueries = recentQueries(OnlineHomeCache.scope(context))) }
+            loadHome(force = true)
+        }
     }
 
     fun refreshAccount() {
@@ -395,7 +460,7 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
                 }
                 _account.value = result
                 resetHomeFeed()
-                _state.update { it.copy(accountError = null) }
+                _state.update { it.copy(accountError = null, recentQueries = recentQueries(OnlineHomeCache.scope(context))) }
                 loadHome(force = true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -613,8 +678,34 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
         val current = _state.value
         current.activePlaylist?.let(::openPlaylist) ?: search(current.resultTitle)
     }
+    fun removeRecentQuery(value: String) {
+        val key = OnlineHomeCache.scope(context)
+        val updated = recentQueries(key).filterNot { it.equals(value, ignoreCase = true) }
+        historyPreferences.edit().putString(key, JSONArray(updated).toString()).apply()
+        _state.update { current ->
+            current.copy(
+                recentQueries = updated,
+                suggestions = current.suggestions.filterNot { it.equals(value, ignoreCase = true) }
+            )
+        }
+    }
+    fun clearRecentQueries() {
+        val key = OnlineHomeCache.scope(context)
+        historyPreferences.edit().putString(key, "[]").apply()
+        _state.update { current ->
+            val removed = current.recentQueries.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
+            current.copy(
+                recentQueries = emptyList(),
+                suggestions = current.suggestions.filterNot { it.lowercase(Locale.ROOT) in removed }
+            )
+        }
+    }
     private fun recentQueries(key: String): List<String> = runCatching { JSONArray(historyPreferences.getString(key, "[]")).strings() }.getOrDefault(emptyList())
-    private fun rememberQuery(key: String, value: String) { historyPreferences.edit().putString(key, JSONArray((listOf(value) + recentQueries(key)).distinct().take(20)).toString()).apply() }
+    private fun rememberQuery(key: String, value: String) {
+        val updated = (listOf(value) + recentQueries(key)).distinct().take(20)
+        historyPreferences.edit().putString(key, JSONArray(updated).toString()).apply()
+        _state.update { it.copy(recentQueries = updated) }
+    }
     private fun playlist(value: YouTubeMusicClient.PlaylistItem) =
         OnlinePlaylist(value.id, value.title, value.subtitle, YouTubeArtworkUrl.upgrade(value.thumbnailUrl) ?: value.thumbnailUrl)
     private fun song(value: OnlineTrack) = Song("yt:${value.uri.lastPathSegment}", value.title, value.artist, value.album, value.duration,
@@ -628,6 +719,76 @@ class OnlineCoordinator(context: Context, private val scope: CoroutineScope) {
             Song(row.getString("id"), row.getString("title"), row.getString("artist"), "YouTube", row.optLong("duration"), uri,
                 YouTubeArtworkUrl.upgrade(row.optString("art")), format = AudioFormat.M4A, sampleRateHz = 0, bitDepth = 0, dateAdded = row.optLong("date"))
         }.getOrNull()
+    }
+
+    companion object {
+        private const val KEY_LAST_FEATURED = "last_featured_id"
+        private const val KEY_LAST_DISCOVERY_QUERY = "last_discovery_query"
+        internal val DISCOVERY_QUERIES = listOf(
+            "música nueva éxitos 2025",
+            "canciones populares audio oficial",
+            "éxitos pop rock indie audio oficial",
+            "música latina éxitos recientes",
+            "top canciones recomendadas"
+        )
+
+        internal fun selectFeaturedSong(
+            candidates: List<Song>,
+            recentIds: Set<String>,
+            lastFeaturedId: String?,
+            random: kotlin.random.Random = kotlin.random.Random.Default
+        ): Song? {
+            val unique = candidates.distinctBy(Song::id)
+            if (unique.isEmpty()) return null
+            val fresh = unique.filter { it.id !in recentIds && it.id != lastFeaturedId }
+            val pool = fresh.ifEmpty { unique.filter { it.id != lastFeaturedId } }.ifEmpty { unique }
+            val top = pool.take(6)
+            return top[random.nextInt(top.size)]
+        }
+
+        internal fun selectMusicSeeds(
+            history: List<YouTubeHistoryItem>,
+            random: kotlin.random.Random = kotlin.random.Random.Default
+        ): List<Song> {
+            val music = history.asSequence()
+                .map { it.song }
+                .filter { it.isOnline && (it.durationMs == 0L || it.durationMs < 480_000L) }
+                .distinctBy(Song::id)
+                .toList()
+            if (music.isEmpty()) return emptyList()
+
+            val selected = mutableListOf<Song>()
+            val usedArtists = mutableSetOf<String>()
+            fun tryAdd(song: Song): Boolean {
+                val artistKey = song.artist.trim().lowercase(Locale.ROOT)
+                if (artistKey.isNotEmpty() && artistKey in usedArtists) return false
+                selected.add(song)
+                if (artistKey.isNotEmpty()) usedArtists.add(artistKey)
+                return true
+            }
+
+            // Pick 1 from the 3 most recent music tracks.
+            music.take(3).shuffled(random).firstOrNull(::tryAdd)
+            // Pick up to 2 more from the remaining top 20 history tracks, max 1 per artist.
+            for (candidate in music.drop(1).take(20).shuffled(random)) {
+                if (selected.size >= 3) break
+                tryAdd(candidate)
+            }
+            return selected
+        }
+
+        private fun interleaveDistinct(lists: List<List<Song>>): List<Song> {
+            val result = mutableListOf<Song>()
+            val seen = mutableSetOf<String>()
+            val maxLen = lists.maxOfOrNull { it.size } ?: 0
+            for (i in 0 until maxLen) {
+                for (list in lists) {
+                    val song = list.getOrNull(i) ?: continue
+                    if (seen.add(song.id)) result.add(song)
+                }
+            }
+            return result
+        }
     }
 }
 

@@ -9,12 +9,10 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -26,8 +24,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.yang.player.audio.AudioEngineStore
 import com.yang.player.audio.AudioRoute
+import com.yang.player.audio.CrossfadeStore
+import com.yang.player.audio.YangCrossfadeBus
 import com.yang.player.audio.YinConnector
 import com.yang.player.audio.YinDopChannel
+import com.yang.player.crossmix.CrossmixRole
+import com.yang.player.crossmix.TransportEffect
 import com.yang.player.data.DsdHeaderParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,16 +45,20 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Intercepts DSD (.dsf/.dff) MediaItems at the service Player boundary so they play natively
- * through Yin Control over DoP (passing only the file descriptor over Binder) while preserving
- * Yang's queue, MediaSession, lockscreen, Dynamic Island, and ExoPlayer fallback for all other formats.
+ * through Yin Control over DoP while wrapping `SwappableExoPlayer` for seamless dual-player
+ * crossfades, unified service-level audio focus, and noisy-headphone handling across all decks.
  */
 @UnstableApi
 class YangDopForwardingPlayer(
     private val context: Context,
-    private val exoPlayer: ExoPlayer,
+    private val swappable: SwappableExoPlayer,
+    private val crossfadeBus: YangCrossfadeBus? = null,
     private val crossfade: YangCrossfadeEngine? = null,
     private val onSourceChanged: ((Bundle) -> Unit)? = null
-) : ForwardingPlayer(exoPlayer) {
+) : ForwardingPlayer(swappable) {
+
+    private val exoPlayer: ExoPlayer
+        get() = swappable.current
 
     private val tag = "YangDopPlayer"
     private val appContext = context.applicationContext
@@ -60,6 +66,7 @@ class YangDopForwardingPlayer(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val connector = YinConnector.get(appContext)
     private val audioEngine = AudioEngineStore.get(appContext)
+    private val crossfadeStore = CrossfadeStore.get(appContext)
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val listeners = CopyOnWriteArraySet<Player.Listener>()
 
@@ -75,6 +82,8 @@ class YangDopForwardingPlayer(
     @Volatile private var openingJob: Job? = null
     @Volatile private var pollJob: Job? = null
     @Volatile private var pausedByTransientFocus = false
+    @Volatile private var pendingTransportPause = false
+    @Volatile private var ducked = false
     @Volatile private var released = false
 
     private var focusRequest: AudioFocusRequest? = null
@@ -83,35 +92,69 @@ class YangDopForwardingPlayer(
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
-            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY == intent?.action && dopActive) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY != intent?.action) return
+            pendingTransportPause = false
+            crossfadeBus?.cancelTransportMove()
+            if (dopActive) {
                 Log.i(tag, "AUDIO_BECOMING_NOISY -> pausing DoP cleanly")
                 pause()
+            } else if (exoPlayer.playWhenReady) {
+                Log.i(tag, "AUDIO_BECOMING_NOISY -> pausing playback cleanly")
+                exoPlayer.playWhenReady = false
+                abandonMediaAudioFocus()
             }
         }
     }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (!dopActive) return@OnAudioFocusChangeListener
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 pausedByTransientFocus = false
-                pause()
+                pendingTransportPause = false
+                crossfadeBus?.cancelTransportMove()
+                ducked = false
+                crossfadeBus?.setMasterVolume(1f)
+                if (dopActive) {
+                    pause()
+                } else {
+                    exoPlayer.playWhenReady = false
+                    abandonMediaAudioFocus()
+                }
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                // Never duck DoP bits; pause cleanly instead.
-                if (dopPlayWhenReady) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (dopActive) {
+                    if (dopPlayWhenReady) {
+                        pausedByTransientFocus = true
+                        pauseInternal(keepTransientFlag = true)
+                    }
+                } else if (exoPlayer.playWhenReady) {
                     pausedByTransientFocus = true
-                    pauseInternal(keepTransientFlag = true)
+                    exoPlayer.playWhenReady = false
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (dopActive) {
+                    // Never duck DoP bits; pause cleanly instead.
+                    if (dopPlayWhenReady) {
+                        pausedByTransientFocus = true
+                        pauseInternal(keepTransientFlag = true)
+                    }
+                } else {
+                    ducked = true
+                    crossfadeBus?.setMasterVolume(DUCK_VOLUME)
                 }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                if (ducked) {
+                    ducked = false
+                    crossfadeBus?.setMasterVolume(1f)
+                }
                 if (pausedByTransientFocus) {
                     scope.launch {
                         delay(350L)
-                        if (pausedByTransientFocus && dopActive && !released) {
+                        if (pausedByTransientFocus && !released) {
                             pausedByTransientFocus = false
-                            play()
+                            if (dopActive) play() else setPlayWhenReady(true)
                         }
                     }
                 }
@@ -143,7 +186,12 @@ class YangDopForwardingPlayer(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (!dopActive) listeners.forEach { it.onPlaybackStateChanged(playbackState) }
+            if (!dopActive) {
+                if (playbackState == Player.STATE_ENDED) {
+                    abandonMediaAudioFocus()
+                }
+                listeners.forEach { it.onPlaybackStateChanged(playbackState) }
+            }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -184,7 +232,7 @@ class YangDopForwardingPlayer(
     }
 
     init {
-        exoPlayer.addListener(exoBridge)
+        swappable.addListener(exoBridge)
         registerNoisyReceiver()
     }
 
@@ -258,7 +306,7 @@ class YangDopForwardingPlayer(
         throw java.io.IOException("No se pudo abrir el archivo DSD")
     }
 
-    private fun requestDopAudioFocus(): Boolean {
+    private fun requestMediaAudioFocus(): Boolean {
         val mgr = audioManager ?: return true
         val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
@@ -267,20 +315,21 @@ class YangDopForwardingPlayer(
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            .setWillPauseWhenDucked(true)
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(focusListener, mainHandler)
             .build()
             .also { focusRequest = it }
         return mgr.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
 
-    private fun abandonDopAudioFocus() {
+    private fun abandonMediaAudioFocus() {
         focusRequest?.let { req -> runCatching { audioManager?.abandonAudioFocusRequest(req) } }
     }
 
     private fun enterDopMode(item: MediaItem, startPosMs: Long, wantPlay: Boolean) {
+        crossfade?.onExternalReset("enterDopMode")
         stopDopSession(keepFlags = true)
-        if (wantPlay && !requestDopAudioFocus()) {
+        if (wantPlay && !requestMediaAudioFocus()) {
             dopPlayWhenReady = false
         } else {
             dopPlayWhenReady = wantPlay
@@ -333,7 +382,6 @@ class YangDopForwardingPlayer(
             } catch (err: Exception) {
                 if (!isActive || !dopActive || released) return@launch
                 Log.w(tag, "Error iniciando DoP para ${item.mediaMetadata.title}: ${err.message}")
-                // Fallback to ExoPlayer/FFmpeg PCM if DoP failed to initialize cleanly.
                 fallbackToExo(item, dopPositionMs, dopPlayWhenReady)
             }
         }
@@ -358,7 +406,7 @@ class YangDopForwardingPlayer(
                         dopPlayWhenReady = false
                         dopPlaybackState = Player.STATE_IDLE
                         stopDopSession(keepFlags = true)
-                        abandonDopAudioFocus()
+                        abandonMediaAudioFocus()
                         listeners.forEach { it.onPlayerError(dopError!!) }
                         emitStateChanged()
                     }
@@ -398,7 +446,7 @@ class YangDopForwardingPlayer(
             dopPlayWhenReady = false
             dopPlaybackState = Player.STATE_ENDED
             dopPositionMs = dopDurationMs.takeIf { it > 0 } ?: dopPositionMs
-            abandonDopAudioFocus()
+            abandonMediaAudioFocus()
             emitStateChanged()
         }
     }
@@ -408,9 +456,15 @@ class YangDopForwardingPlayer(
         stopDopSession(keepFlags = false)
         val idx = exoPlayer.currentMediaItemIndex.takeIf { it != C.INDEX_UNSET } ?: 0
         exoPlayer.seekTo(idx, positionMs.coerceAtLeast(0L))
-        exoPlayer.playWhenReady = playNow
-        exoPlayer.prepare()
-        if (playNow) exoPlayer.play()
+        if (playNow && requestMediaAudioFocus()) {
+            crossfadeBus?.setMasterVolume(1f)
+            exoPlayer.playWhenReady = true
+            exoPlayer.prepare()
+            exoPlayer.play()
+        } else {
+            exoPlayer.playWhenReady = false
+            exoPlayer.prepare()
+        }
     }
 
     private fun stopDopSession(keepFlags: Boolean) {
@@ -425,7 +479,7 @@ class YangDopForwardingPlayer(
             dopActive = false
             dopPlaying = false
             dopPlaybackState = Player.STATE_IDLE
-            abandonDopAudioFocus()
+            abandonMediaAudioFocus()
         }
     }
 
@@ -458,6 +512,7 @@ class YangDopForwardingPlayer(
     }
 
     private fun transitionToIndex(index: Int, positionMs: Long, reason: Int) {
+        crossfade?.onExternalReset("transitionToIndex")
         val safeIdx = index.coerceIn(0, (exoPlayer.mediaItemCount - 1).coerceAtLeast(0))
         val targetItem = if (safeIdx in 0 until exoPlayer.mediaItemCount) exoPlayer.getMediaItemAt(safeIdx) else null
         val wantPlay = dopPlayWhenReady || exoPlayer.playWhenReady
@@ -467,9 +522,14 @@ class YangDopForwardingPlayer(
             enterDopMode(targetItem, positionMs.coerceAtLeast(0L), wantPlay)
             listeners.forEach { it.onMediaItemTransition(targetItem, reason) }
         } else {
-            exoPlayer.playWhenReady = wantPlay
+            val granted = if (wantPlay) requestMediaAudioFocus() else false
+            if (granted) {
+                ducked = false
+                crossfadeBus?.setMasterVolume(1f)
+            }
+            exoPlayer.playWhenReady = granted
             exoPlayer.prepare()
-            if (wantPlay) exoPlayer.play()
+            if (granted) exoPlayer.play()
         }
     }
 
@@ -492,19 +552,33 @@ class YangDopForwardingPlayer(
             ).build()
     }
 
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>) {
+        crossfade?.onExternalReset("setMediaItems")
+        stopDopSession(keepFlags = false)
+        pendingStartPosMs = 0L
+        super.setMediaItems(mediaItems)
+    }
+
     override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+        pendingTransportPause = false
+        crossfadeBus?.cancelTransportMove()
+        crossfade?.onExternalReset("setMediaItems")
         stopDopSession(keepFlags = false)
         pendingStartPosMs = 0L
         super.setMediaItems(mediaItems, resetPosition)
     }
 
     override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
+        pendingTransportPause = false
+        crossfadeBus?.cancelTransportMove()
+        crossfade?.onExternalReset("setMediaItems")
         stopDopSession(keepFlags = false)
         pendingStartPosMs = if (startPositionMs == C.TIME_UNSET || startPositionMs < 0L) 0L else startPositionMs
         super.setMediaItems(mediaItems, startIndex, startPositionMs)
     }
 
     override fun clearMediaItems() {
+        crossfade?.onExternalReset("clearMediaItems")
         stopDopSession(keepFlags = false)
         pendingStartPosMs = 0L
         super.clearMediaItems()
@@ -554,7 +628,7 @@ class YangDopForwardingPlayer(
                     enterDopMode(item, dopPositionMs, true)
                     return
                 }
-                if (!requestDopAudioFocus()) {
+                if (!requestMediaAudioFocus()) {
                     dopPlayWhenReady = false
                     dopPlaying = false
                     emitStateChanged()
@@ -571,15 +645,63 @@ class YangDopForwardingPlayer(
                 }
                 emitStateChanged()
             } else {
-                abandonDopAudioFocus()
+                abandonMediaAudioFocus()
                 pauseInternal(keepTransientFlag = false)
             }
         } else {
-            super.setPlayWhenReady(playWhenReady)
+            val cfg = crossfadeStore.current()
+            val effect = cfg.transportEffect
+            val bus = crossfadeBus
+            if (playWhenReady) {
+                pausedByTransientFocus = false
+                pendingTransportPause = false
+                if (!requestMediaAudioFocus()) {
+                    bus?.cancelTransportMove()
+                    super.setPlayWhenReady(false)
+                    return
+                }
+                ducked = false
+                bus?.setMasterVolume(1f)
+                if (effect != TransportEffect.OFF && bus != null && !bus.crossfadeActive) {
+                    bus.beginTransportMove(effect, CrossmixRole.Incoming, cfg.transportDurationMs)
+                } else {
+                    bus?.cancelTransportMove()
+                }
+                super.setPlayWhenReady(true)
+            } else {
+                pausedByTransientFocus = false
+                ducked = false
+                if (effect != TransportEffect.OFF && bus != null && !bus.crossfadeActive && exoPlayer.isPlaying && !pendingTransportPause) {
+                    pendingTransportPause = true
+                    bus.beginTransportMove(effect, CrossmixRole.Outgoing, cfg.transportDurationMs) {
+                        mainHandler.post {
+                            if (pendingTransportPause && !released) {
+                                pendingTransportPause = false
+                                abandonMediaAudioFocus()
+                                bus.setMasterVolume(1f)
+                                super.setPlayWhenReady(false)
+                            }
+                        }
+                    }
+                } else {
+                    pendingTransportPause = false
+                    bus?.cancelTransportMove()
+                    abandonMediaAudioFocus()
+                    bus?.setMasterVolume(1f)
+                    super.setPlayWhenReady(false)
+                }
+            }
         }
     }
 
     override fun stop() {
+        pendingTransportPause = false
+        crossfadeBus?.cancelTransportMove()
+        crossfade?.onExternalReset("stop")
+        pausedByTransientFocus = false
+        ducked = false
+        crossfadeBus?.setMasterVolume(1f)
+        abandonMediaAudioFocus()
         if (dopActive) {
             stopDopSession(keepFlags = false)
             exoPlayer.stop()
@@ -590,6 +712,8 @@ class YangDopForwardingPlayer(
     }
 
     override fun seekTo(positionMs: Long) {
+        pendingTransportPause = false
+        crossfadeBus?.cancelTransportMove()
         if (dopActive) {
             val dur = duration
             val target = if (dur > 0) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
@@ -607,12 +731,17 @@ class YangDopForwardingPlayer(
         }
     }
 
+    override fun seekToDefaultPosition(mediaItemIndex: Int) {
+        seekTo(mediaItemIndex, 0L)
+    }
+
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
         if (dopActive || (mediaItemIndex in 0 until exoPlayer.mediaItemCount && shouldUseDop(exoPlayer.getMediaItemAt(mediaItemIndex)))) {
             transitionToIndex(mediaItemIndex, positionMs, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
         } else if (crossfade?.tryManualCrossfade(mediaItemIndex, positionMs) == true) {
             return
         } else {
+            crossfade?.onExternalReset("plainSeekToIndex")
             super.seekTo(mediaItemIndex, positionMs)
         }
     }
@@ -627,6 +756,7 @@ class YangDopForwardingPlayer(
             && crossfade?.tryManualCrossfade(nextIdx, 0L) == true) {
             return
         } else {
+            crossfade?.onExternalReset("plainSkipNext")
             super.seekToNextMediaItem()
         }
     }
@@ -644,6 +774,7 @@ class YangDopForwardingPlayer(
                 && crossfade?.tryManualCrossfade(prevIdx, 0L) == true) {
                 return
             }
+            crossfade?.onExternalReset("plainSkipPrev")
             super.seekToPreviousMediaItem()
         }
     }
@@ -670,13 +801,20 @@ class YangDopForwardingPlayer(
 
     override fun release() {
         released = true
+        pendingTransportPause = false
+        crossfadeBus?.cancelTransportMove()
+        abandonMediaAudioFocus()
         stopDopSession(keepFlags = false)
         if (noisyRegistered) {
             noisyRegistered = false
             runCatching { appContext.unregisterReceiver(noisyReceiver) }
         }
-        exoPlayer.removeListener(exoBridge)
+        swappable.removeListener(exoBridge)
         scope.cancel()
         super.release()
+    }
+
+    companion object {
+        private const val DUCK_VOLUME = 0.25f
     }
 }

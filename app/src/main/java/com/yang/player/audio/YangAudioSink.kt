@@ -334,6 +334,13 @@ class YangAudioSink(context: Context) : AudioSink {
     }
     override fun isEnded() = eos && !hasPendingData()
     override fun hasPendingData() = pending.hasRemaining() || submitted > head()
+    fun bufferedDurationUs(): Long {
+        val rate = outputRate.coerceAtLeast(8000)
+        val hwFrames = (submitted - head()).coerceAtLeast(0L)
+        val frameBytes = (outputChannels * width(outputEncoding)).coerceAtLeast(1)
+        val pendingFrames = pending.remaining().toLong() / frameBytes
+        return ((hwFrames + pendingFrames) * 1_000_000L / rate).coerceIn(0L, 2_000_000L)
+    }
     override fun handleDiscontinuity() { discontinuity = true }
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) { /* Speed/pitch are currently fixed at unity. */ }
     override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT

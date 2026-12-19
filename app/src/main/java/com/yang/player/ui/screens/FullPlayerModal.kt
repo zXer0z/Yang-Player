@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -77,6 +78,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.yang.player.audio.CrossfadeStore
 import com.yang.player.audio.YinConnector
 import com.yang.player.audio.MusicSpectrum
 import com.yang.player.audio.formatShortBits
@@ -329,6 +331,8 @@ internal fun FullPlayerModal(
     val haptic = LocalHapticFeedback.current
 
     val mediaVolume = com.yang.player.ui.components.rememberMediaVolume()
+    val modalContext = LocalContext.current
+    val mixingLabel by remember(modalContext) { CrossfadeStore.get(modalContext).mixingLabel }.collectAsState()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -401,14 +405,46 @@ internal fun FullPlayerModal(
                         .fillMaxWidth()
                         .verticalScroll(scrollState, enabled = scrollState.maxValue > 0),
                     handle = {
-                    // Top sheet grabber pill
-                    Box(
-                        modifier = Modifier
-                            .size(width = 36.dp, height = 5.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.38f))
-                    )
-
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            // Top sheet grabber pill
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 36.dp, height = 5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.38f))
+                            )
+                            AnimatedVisibility(
+                                visible = mixingLabel.isNotBlank(),
+                                enter = fadeIn(tween(220)) + slideInVertically { -it / 2 },
+                                exit = fadeOut(tween(180)) + slideOutVertically { -it / 2 }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .padding(top = 8.dp)
+                                        .clip(CircleShape)
+                                        .background(themeAccent.copy(alpha = 0.24f))
+                                        .border(1.dp, themeAccent.copy(alpha = 0.55f), CircleShape)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = mixingLabel,
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     },
                     artwork = {
                         val currentArtworkStyle = appearanceConfig.artworkStyle

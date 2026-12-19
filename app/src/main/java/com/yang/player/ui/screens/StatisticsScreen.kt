@@ -1,10 +1,14 @@
 package com.yang.player.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -12,6 +16,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,32 +28,88 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yang.player.data.ListeningHistoryStore
+import com.yang.player.data.ListeningSource
+import com.yang.player.data.TrackListeningStats
 import com.yang.player.model.Song
 import com.yang.player.ui.theme.LocalArtworkAccent
 import java.util.Locale
 
 private data class ArtistListening(val name: String, val ms: Long, val plays: Long)
+private data class ResolvedTrackEntry(
+    val id: String,
+    val song: Song,
+    val stats: TrackListeningStats,
+    val source: ListeningSource
+)
 
 @Composable
-fun StatisticsScreen(songs: List<Song>, bottomPadding: Dp, onBack: () -> Unit, onPlay: (Song) -> Unit) {
+fun StatisticsScreen(
+    songs: List<Song>,
+    initialFilter: ListeningSource = ListeningSource.ALL,
+    bottomPadding: Dp,
+    onBack: () -> Unit,
+    onPlay: (Song) -> Unit
+) {
     val context = LocalContext.current
     val profile by remember { ListeningHistoryStore.get(context) }.profile.collectAsState()
     val accent = LocalArtworkAccent.current
     val byId = remember(songs) { songs.associateBy { it.id } }
-    val totalTime = remember(profile) { profile.tracks.values.sumOf { it.listenedMs } }
-    val plays = remember(profile) { profile.tracks.values.sumOf { it.playCount.toLong() } }
-    val topSongs = remember(profile, byId) { profile.tracks.entries.filter { it.value.listenedMs > 0 && it.key in byId }
-        .sortedWith(compareByDescending<Map.Entry<String, com.yang.player.data.TrackListeningStats>> { it.value.playCount }
-            .thenByDescending { it.value.listenedMs }).take(10) }
-    val artists = remember(profile, byId) {
-        profile.tracks.entries.filter { it.value.listenedMs > 0 && it.key in byId }
-            .groupBy { byId.getValue(it.key).artist.trim().lowercase(Locale.ROOT) }
-            .map { (_, entries) -> ArtistListening(byId.getValue(entries.first().key).artist,
-                entries.sumOf { it.value.listenedMs }, entries.sumOf { it.value.playCount.toLong() }) }
-            .sortedByDescending { it.ms }.take(10)
+
+    var selectedSource by rememberSaveable {
+        val hasInitial = initialFilter == ListeningSource.ALL ||
+            profile.tracks.entries.any { it.value.listenedMs > 0 && it.value.resolvedSource(it.key, byId[it.key]) == initialFilter }
+        val hasAny = profile.tracks.values.any { it.listenedMs > 0 }
+        mutableStateOf(if (!hasInitial && hasAny) ListeningSource.ALL else initialFilter)
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 12.dp, bottom = bottomPadding + 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+
+    val filteredEntries = remember(profile, byId, selectedSource) {
+        profile.tracks.entries.filter { (id, stats) ->
+            stats.listenedMs > 0 &&
+                (selectedSource == ListeningSource.ALL || stats.resolvedSource(id, byId[id]) == selectedSource)
+        }
+    }
+
+    val totalTime = remember(filteredEntries) { filteredEntries.sumOf { it.value.listenedMs } }
+    val plays = remember(filteredEntries) { filteredEntries.sumOf { it.value.playCount.toLong() } }
+    val trackCount = filteredEntries.size
+
+    val resolvedEntries = remember(filteredEntries, byId) {
+        filteredEntries.mapNotNull { (id, stats) ->
+            val known = byId[id]
+            val song = known ?: stats.toSongOrNull(id) ?: return@mapNotNull null
+            ResolvedTrackEntry(id, song, stats, stats.resolvedSource(id, known))
+        }
+    }
+
+    val topSongs = remember(resolvedEntries) {
+        resolvedEntries
+            .sortedWith(
+                compareByDescending<ResolvedTrackEntry> { it.stats.playCount }
+                    .thenByDescending { it.stats.listenedMs }
+            )
+            .take(10)
+    }
+
+    val artists = remember(resolvedEntries) {
+        resolvedEntries
+            .filter { it.song.artist.isNotBlank() }
+            .groupBy { it.song.artist.trim().lowercase(Locale.ROOT) }
+            .map { (_, entries) ->
+                ArtistListening(
+                    name = entries.first().song.artist,
+                    ms = entries.sumOf { it.stats.listenedMs },
+                    plays = entries.sumOf { it.stats.playCount.toLong() }
+                )
+            }
+            .sortedByDescending { it.ms }
+            .take(10)
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 12.dp, bottom = bottomPadding + 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver", tint = accent) }
@@ -57,30 +118,99 @@ fun StatisticsScreen(songs: List<Song>, bottomPadding: Dp, onBack: () -> Unit, o
             }
         }
         item {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(accent.copy(alpha = .10f)).padding(22.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
-                Text(listeningTime(totalTime), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                Text("de música escuchada", color = Color.White.copy(alpha = .6f), fontSize = 14.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(26.dp)) {
-                    Column { Text(plays.toString(), color = accent, fontSize = 23.sp, fontWeight = FontWeight.Bold); Text("reproducciones", color = Color.White.copy(alpha = .5f), fontSize = 12.sp) }
-                    Column { Text(profile.tracks.values.count { it.listenedMs > 0 }.toString(), color = accent, fontSize = 23.sp, fontWeight = FontWeight.Bold); Text("canciones", color = Color.White.copy(alpha = .5f), fontSize = 12.sp) }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ListeningSource.entries.forEach { source ->
+                    val isSelected = source == selectedSource
+                    val bg by animateColorAsState(
+                        targetValue = if (isSelected) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.07f),
+                        animationSpec = tween(220),
+                        label = "stats_source_bg"
+                    )
+                    val fg by animateColorAsState(
+                        targetValue = if (isSelected) Color(0xFF101216) else Color.White.copy(alpha = 0.65f),
+                        animationSpec = tween(220),
+                        label = "stats_source_fg"
+                    )
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(bg)
+                            .clickable { selectedSource = source }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = source.label,
+                            color = fg,
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
-        if (totalTime == 0L) item { Text("Escucha tu primera canción para empezar a construir tu historial.", color = Color.White.copy(alpha = .55f), fontSize = 15.sp) }
-        if (topSongs.isNotEmpty()) item { Text("Canciones más escuchadas", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp)) }
-        itemsIndexed(topSongs, key = { _, entry -> "song:${entry.key}" }) { index, entry ->
-            val song = byId.getValue(entry.key)
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPlay(song) }
-                .background(Color.White.copy(alpha = .035f)).padding(15.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        item {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(accent.copy(alpha = .10f)).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(15.dp)
+            ) {
+                Text(listeningTime(totalTime), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (selectedSource == ListeningSource.ALL) "de música escuchada en total"
+                    else "de música escuchada en ${selectedSource.label}",
+                    color = Color.White.copy(alpha = .6f),
+                    fontSize = 14.sp
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(26.dp)) {
+                    Column {
+                        Text(plays.toString(), color = accent, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text("reproducciones", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+                    }
+                    Column {
+                        Text(trackCount.toString(), color = accent, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text("canciones", color = Color.White.copy(alpha = .5f), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        if (filteredEntries.isEmpty()) item {
+            Text(
+                if (selectedSource == ListeningSource.ALL) "Escucha tu primera canción para empezar a construir tu historial."
+                else "Todavía no hay reproducciones registradas en ${selectedSource.label}.",
+                color = Color.White.copy(alpha = .55f),
+                fontSize = 15.sp
+            )
+        }
+        if (topSongs.isNotEmpty()) item {
+            Text("Canciones más escuchadas", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+        }
+        itemsIndexed(topSongs, key = { _, entry -> "song:${entry.id}" }) { index, entry ->
+            val sourceSuffix = if (selectedSource == ListeningSource.ALL) " · ${entry.source.label}" else ""
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPlay(entry.song) }
+                    .background(Color.White.copy(alpha = .035f)).padding(15.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text("${index + 1}", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(song.title, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(song.artist, color = Color.White.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${entry.value.playCount} reproducciones · ${listeningTime(entry.value.listenedMs)}", color = accent.copy(alpha = .8f), fontSize = 11.sp)
+                    Text(entry.song.title, color = Color.White, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(entry.song.artist, color = Color.White.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${entry.stats.playCount} reproducciones · ${listeningTime(entry.stats.listenedMs)}$sourceSuffix",
+                        color = accent.copy(alpha = .8f),
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
-        if (artists.isNotEmpty()) item { Text("Artistas que más escuchas", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp)) }
+        if (artists.isNotEmpty()) item {
+            Text("Artistas que más escuchas", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 14.dp))
+        }
         itemsIndexed(artists, key = { _, artist -> "artist:${artist.name}" }) { index, artist ->
             Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth()) {

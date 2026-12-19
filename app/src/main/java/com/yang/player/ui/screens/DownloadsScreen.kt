@@ -21,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -42,9 +41,8 @@ import com.yang.player.online.DownloadedMedia
 import com.yang.player.online.YouTubeDownloads
 import com.yang.player.ui.components.MetadataCompletionSheet
 import com.yang.player.ui.components.NowPlayingIndicator
-import com.yang.player.ui.theme.BackgroundDark
 import com.yang.player.ui.theme.LocalArtworkAccent
-import com.yang.player.ui.theme.SurfaceCard
+import com.yang.player.ui.theme.LocalOverlaySurface
 import com.yang.player.ui.theme.TextMuted
 import com.yang.player.ui.theme.TextWhite
 import kotlinx.coroutines.CancellationException
@@ -70,7 +68,7 @@ internal fun DownloadsScreen(
     val history by downloads.history.collectAsState()
     val status by downloads.status.collectAsState()
     val accent = LocalArtworkAccent.current
-    val panel = lerp(BackgroundDark, accent, .12f)
+    val panel = LocalOverlaySurface.current
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var activeMenu by remember { mutableStateOf<Uri?>(null) }
@@ -237,7 +235,7 @@ internal fun DownloadsScreen(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(SurfaceCard),
+                            .background(Color.White.copy(alpha = 0.055f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(

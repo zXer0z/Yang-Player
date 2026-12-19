@@ -44,10 +44,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yang.player.audio.*
+import com.yang.player.crossmix.CrossmixLength
+import com.yang.player.crossmix.CrossmixStyle
+import com.yang.player.crossmix.CrossmixTempoMatch
+import com.yang.player.crossmix.TransportEffect
 import com.yang.player.model.PlayerState
 import com.yang.player.ui.components.YinBypassSegmentedControl
 import com.yang.player.ui.components.YinPresetsRow
 import com.yang.player.ui.theme.LocalArtworkAccent
+import com.yang.player.ui.theme.LocalOverlaySurface
 import java.util.Locale
 import kotlin.math.*
 
@@ -67,6 +72,17 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
     var bandIndex by remember { mutableIntStateOf(4) }
     var advancedEq by remember { mutableStateOf(false) }
     var section by rememberSaveable { mutableIntStateOf(0) }
+    var yinSection by rememberSaveable { mutableIntStateOf(0) }
+
+    val btWatcher = remember(context) { BluetoothCodecWatcher(context) }
+    DisposableEffect(btWatcher) {
+        btWatcher.start()
+        onDispose { btWatcher.stop() }
+    }
+    val btState by btWatcher.state.collectAsState()
+    val routeVersion by btWatcher.routeVersion.collectAsState()
+    val usbDac = remember(context, routeVersion) { UsbDacReader.read(context) }
+    val activeOutputSummary = remember(context, routeVersion) { UsbDacReader.activeOutputSummary(context) }
 
     fun save(value: EngineProfile = draft) {
         draft = value.valid()
@@ -83,8 +99,11 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
         }
     }
 
-    // External Yin Engine Mode — Live Control Center
+    // External Yin Engine Mode — Organized 3-Tab Live Control Center
     if (yin.active || yin.ready) {
+        val crossfadeBlocked = if (yin.dopActive) {
+            "En pausa automática mientras reproduces DSD por DoP."
+        } else null
         Column(
             Modifier
                 .fillMaxSize()
@@ -97,118 +116,144 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
             com.yang.player.ui.components.YinConnectionVisual(yin.ready, playerState.isPlaying, accent)
             StudioAudioMonitor(playerState.isPlaying, accent)
 
-            // Card 1: Live Signal
-            SoundCard {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Señal en vivo", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    val liveTag = when {
-                        yin.dopActive -> "DoP"
-                        yin.dspBypass -> "BYPASS"
-                        yin.active -> "ACTIVO"
-                        else -> "LISTO"
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (yin.dspBypass) Color(0xFFF59E0B).copy(alpha = 0.20f) else accent.copy(alpha = 0.18f))
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = liveTag,
-                            color = if (yin.dspBypass) Color(0xFFFBBF24) else accent,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Text(playerState.currentSong?.title ?: "Elige una canción", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                playerState.currentSong?.let {
-                    if (it.audioQualityBadge.isNotBlank()) {
-                        Text("Origen: ${it.audioQualityBadge}", color = Color.White.copy(alpha = .58f), fontSize = 12.5.sp)
-                    }
-                }
-                val routeText = listOf(yin.profileName, yin.deviceName).filter { it.isNotBlank() }.joinToString(" · ")
-                if (routeText.isNotBlank()) SignalMetaRow("Ruta", routeText)
-                val outText = when {
-                    yin.dopActive -> "${if (yin.dsdRate == 5644800) "DSD128" else "DSD64"} · DoP (${formatYinRate(yin.rate)} · ${pcmName(yin.encoding)})"
-                    yin.rate > 0 -> "${formatYinRate(yin.rate)} · ${pcmName(yin.encoding)}"
-                    else -> yin.message.ifBlank { "Esperando flujo de audio" }
-                }
-                SignalMetaRow("Salida", outText)
-                SignalMetaRow(
-                    "Modo",
-                    when {
-                        yin.dopActive -> "DoP Bit-Perfect"
-                        yin.direct -> "Directo HAL / ALSA"
-                        else -> "AudioTrack · Sistema"
-                    }
-                )
-                SignalMetaRow("Motor", yin.engine.ifBlank { "libjamesdsp" })
-                if (!yin.ready) {
-                    Text(yin.message.ifBlank { "El audio espera a que Yin esté listo." }, color = accent, fontSize = 12.sp)
-                }
-            }
-
-            // Card 2: Live DSP & Presets Control
-            SoundCard {
-                Text("Control en vivo de Yin", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                YinBypassSegmentedControl(
-                    bypass = yin.dspBypass,
-                    dopActive = yin.dopActive,
-                    accent = accent,
-                    onSelect = yinConnector::setDspBypass
-                )
-                if (!yin.dopActive && yin.effectsSummary.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Efectos activos", color = Color.White.copy(alpha = .45f), fontSize = 11.sp)
-                        Text(yin.effectsSummary, color = Color.White.copy(alpha = .88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                if (yin.presets.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Presets de Yin", color = Color.White.copy(alpha = .75f), fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        if (yin.activePresetName.isNotBlank() && !yin.dspBypass && !yin.dopActive) {
-                            Text(yin.activePresetName, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                    YinPresetsRow(
-                        presets = yin.presets,
-                        activePresetId = yin.activePresetId,
-                        dspBypass = yin.dspBypass,
-                        enabled = !yin.dopActive,
-                        accent = accent,
-                        onSelect = yinConnector::applyPreset
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Yin & Señal", "Mezcla & FX", "Salida").forEachIndexed { index, title ->
+                    FilterChip(
+                        selected = yinSection == index,
+                        onClick = { yinSection = index },
+                        modifier = Modifier.weight(1f),
+                        label = { Text(title, fontSize = 11.5.sp, maxLines = 1) },
+                        colors = soundChipColors()
                     )
                 }
             }
 
-            // Card 3: Crossfade · SilkBlend
-            val crossfadeBlocked = if (yin.dopActive) {
-                "En pausa automática mientras reproduces DSD por DoP."
-            } else {
-                null
-            }
-            CrossfadeCard(accent = accent, blockedReason = crossfadeBlocked)
-            NextRoomCard(accent = accent, blockedReason = if (yin.dopActive) "No disponible durante DSD por DoP." else null)
+            Crossfade(targetState = yinSection, animationSpec = tween(180), label = "yinHifiSection") { activeTab ->
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    when (activeTab) {
+                        0 -> {
+                            // Live Signal
+                            SoundCard {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Señal en vivo", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    val liveTag = when {
+                                        yin.dopActive -> "DoP"
+                                        yin.dspBypass -> "BYPASS"
+                                        yin.active -> "ACTIVO"
+                                        else -> "LISTO"
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (yin.dspBypass) Color(0xFFF59E0B).copy(alpha = 0.20f) else accent.copy(alpha = 0.18f))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = liveTag,
+                                            color = if (yin.dspBypass) Color(0xFFFBBF24) else accent,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Text(playerState.currentSong?.title ?: "Elige una canción", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                playerState.currentSong?.let {
+                                    if (it.audioQualityBadge.isNotBlank()) {
+                                        Text("Origen: ${it.audioQualityBadge}", color = Color.White.copy(alpha = .58f), fontSize = 12.5.sp)
+                                    }
+                                }
+                                val routeText = listOf(yin.profileName, yin.deviceName).filter { it.isNotBlank() }.joinToString(" · ")
+                                if (routeText.isNotBlank()) SignalMetaRow("Ruta", routeText)
+                                val outText = when {
+                                    yin.dopActive -> "${if (yin.dsdRate == 5644800) "DSD128" else "DSD64"} · DoP (${formatYinRate(yin.rate)} · ${pcmName(yin.encoding)})"
+                                    yin.rate > 0 -> "${formatYinRate(yin.rate)} · ${pcmName(yin.encoding)}"
+                                    else -> yin.message.ifBlank { "Esperando flujo de audio" }
+                                }
+                                SignalMetaRow("Salida", outText)
+                                SignalMetaRow(
+                                    "Modo",
+                                    when {
+                                        yin.dopActive -> "DoP Bit-Perfect"
+                                        yin.direct -> "Directo HAL / ALSA"
+                                        else -> "AudioTrack · Sistema"
+                                    }
+                                )
+                                SignalMetaRow("Motor", yin.engine.ifBlank { "libjamesdsp" })
+                                if (!yin.ready) {
+                                    Text(yin.message.ifBlank { "El audio espera a que Yin esté listo." }, color = accent, fontSize = 12.sp)
+                                }
+                            }
 
-            // Card 4: Full Yin Studio Launch
-            SoundCard {
-                Text("Estudio Yin Control", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Abre Yin para editar el EQ de 15 bandas, AutoEq, ViPER DDC, Tube, Convolver IR y verificación ALSA/HAL.",
-                    color = Color.White.copy(alpha = .6f),
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
-                )
-                Button(
-                    onClick = { yinConnector.openYinControl(context) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF111318))
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Abrir estudio completo en Yin", fontWeight = FontWeight.SemiBold)
+                            // Live DSP & Presets Control
+                            SoundCard {
+                                Text("Control en vivo de Yin", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                YinBypassSegmentedControl(
+                                    bypass = yin.dspBypass,
+                                    dopActive = yin.dopActive,
+                                    accent = accent,
+                                    onSelect = yinConnector::setDspBypass
+                                )
+                                if (!yin.dopActive && yin.effectsSummary.isNotBlank()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("Efectos activos", color = Color.White.copy(alpha = .45f), fontSize = 11.sp)
+                                        Text(yin.effectsSummary, color = Color.White.copy(alpha = .88f), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                                if (yin.presets.isNotEmpty()) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Presets de Yin", color = Color.White.copy(alpha = .75f), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                        if (yin.activePresetName.isNotBlank() && !yin.dspBypass && !yin.dopActive) {
+                                            Text(yin.activePresetName, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                    YinPresetsRow(
+                                        presets = yin.presets,
+                                        activePresetId = yin.activePresetId,
+                                        dspBypass = yin.dspBypass,
+                                        enabled = !yin.dopActive,
+                                        accent = accent,
+                                        onSelect = yinConnector::applyPreset
+                                    )
+                                }
+                            }
+
+                            // Full Yin Studio Launch
+                            SoundCard {
+                                Text("Estudio Yin Control", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Abre Yin para editar el EQ de 15 bandas, AutoEq, ViPER DDC, Tube, Convolver IR y verificación ALSA/HAL.",
+                                    color = Color.White.copy(alpha = .6f),
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                )
+                                Button(
+                                    onClick = { yinConnector.openYinControl(context) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF111318))
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Abrir estudio completo en Yin", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        1 -> {
+                            CrossfadeCard(accent = accent, blockedReason = crossfadeBlocked)
+                            TransportEffectsCard(accent = accent, blockedReason = crossfadeBlocked)
+                            NextRoomCard(accent = accent, blockedReason = if (yin.dopActive) "No disponible durante DSD por DoP." else null)
+                            HapticsCard(accent = accent)
+                        }
+                        else -> {
+                            HardwareOutputCard(
+                                accent = accent,
+                                activeOutputSummary = activeOutputSummary,
+                                btState = btState,
+                                usbDac = usbDac,
+                                onRefresh = { btWatcher.refresh() }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -283,14 +328,14 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
         // Unified Studio Master Monitor (FFT RTA Spectrum + Dynamic Range + Dual Peak/RMS)
         StudioAudioMonitor(playerState.isPlaying, accent)
 
-        // 3 Clean Studio Tabs
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Ecualizador", "Dinámica", "Salida").forEachIndexed { index, title ->
+        // 4 Clean Studio Tabs (Native Yang mode)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("EQ", "Dinámica", "Mezcla", "Salida").forEachIndexed { index, title ->
                 FilterChip(
                     selected = section == index,
                     onClick = { section = index },
                     modifier = Modifier.weight(1f),
-                    label = { Text(title, fontSize = 12.sp, maxLines = 1) },
+                    label = { Text(title, fontSize = 11.5.sp, maxLines = 1) },
                     colors = soundChipColors()
                 )
             }
@@ -431,7 +476,21 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
 
                     }
                     2 -> {
-                        // TAB 2: Salida
+                        // TAB 2: Mezcla & FX
+                        CrossfadeCard(accent = accent, blockedReason = null)
+                        TransportEffectsCard(accent = accent, blockedReason = null)
+                        NextRoomCard(accent = accent, blockedReason = null)
+                        HapticsCard(accent = accent)
+                    }
+                    3 -> {
+                        // TAB 3: Salida
+                        HardwareOutputCard(
+                            accent = accent,
+                            activeOutputSummary = activeOutputSummary,
+                            btState = btState,
+                            usbDac = usbDac,
+                            onRefresh = { btWatcher.refresh() }
+                        )
                         val standaloneBackends = listOf(
                             OutputBackend.AUDIO_TRACK to "Automático (AudioTrack)",
                             OutputBackend.AAUDIO to "AAudio (Baja latencia)"
@@ -497,10 +556,190 @@ fun HiFiAudioScreen(playerState: PlayerState, bottomContentPadding: Dp) {
                 }
             }
         }
+    }
+}
 
-        // Crossfade · SilkBlend
-        CrossfadeCard(accent = accent, blockedReason = null)
-        NextRoomCard(accent = accent, blockedReason = null)
+@Composable
+private fun TransportEffectsCard(accent: Color, blockedReason: String?) {
+    val context = LocalContext.current
+    val store = remember { CrossfadeStore.get(context) }
+    val config by store.config.collectAsState()
+
+    SoundCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Efectos de transporte", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "${config.transportEffect.label} · ${config.transportEffect.description}",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TransportEffect.entries.forEach { effect ->
+                FilterChip(
+                    selected = config.transportEffect == effect,
+                    onClick = { store.save(config.copy(transportEffect = effect)) },
+                    label = { Text(effect.label, fontSize = 12.sp, maxLines = 1) },
+                    colors = soundChipColors()
+                )
+            }
+        }
+        if (config.transportEffect != TransportEffect.OFF) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Duración del efecto", color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("${config.transportDurationMs} ms", color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Slider(
+                    value = config.transportDurationMs.toFloat(),
+                    onValueChange = { store.save(config.copy(transportDurationMs = it.roundToInt())) },
+                    valueRange = CrossfadeConfig.MIN_TRANSPORT_MS.toFloat()..CrossfadeConfig.MAX_TRANSPORT_MS.toFloat(),
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent)
+                )
+            }
+        }
+        if (blockedReason != null) {
+            Text(blockedReason, color = Color(0xFFFBBF24), fontSize = 11.5.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun HapticsCard(accent: Color) {
+    val context = LocalContext.current
+    val store = remember { HapticStore.get(context) }
+    val config by store.config.collectAsState()
+
+    SoundCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Audio háptico", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (config.enabled) "${config.focus.label} · Sensibilidad ${config.sensitivity.label}"
+                    else "Vibración sutil sincronizada con graves y pulso",
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 12.sp
+                )
+            }
+            Switch(
+                checked = config.enabled,
+                onCheckedChange = { store.save(config.copy(enabled = it)) },
+                colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color(0xFF121317))
+            )
+        }
+        if (config.enabled) {
+            Text("Enfoque de frecuencia", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HapticFocus.entries.forEach { focus ->
+                    FilterChip(
+                        selected = config.focus == focus,
+                        onClick = { store.save(config.copy(focus = focus)) },
+                        label = { Text(focus.label, fontSize = 12.sp, maxLines = 1) },
+                        colors = soundChipColors()
+                    )
+                }
+            }
+            Text("Sensibilidad", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HapticSensitivity.entries.forEach { sens ->
+                    FilterChip(
+                        selected = config.sensitivity == sens,
+                        onClick = { store.save(config.copy(sensitivity = sens)) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text(sens.label, fontSize = 12.sp, maxLines = 1) },
+                        colors = soundChipColors()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HardwareOutputCard(
+    accent: Color,
+    activeOutputSummary: String,
+    btState: BluetoothCodecWatcher.State,
+    usbDac: UsbDacDetails?,
+    onRefresh: () -> Unit
+) {
+    SoundCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Inspector de salida", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Hardware conectado y mezclador Android", color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Rounded.Refresh, "Actualizar hardware", tint = accent)
+            }
+        }
+        SignalMetaRow("Salida actual", activeOutputSummary)
+        UsbDacReader.mixerRate()?.let { rate ->
+            SignalMetaRow("Mezclador nativo", hz(rate.toFloat()))
+        }
+
+        when (btState) {
+            is BluetoothCodecWatcher.State.Known -> {
+                val c = btState.codec
+                SignalMetaRow("Bluetooth", btState.device)
+                val codecDetail = buildList {
+                    add(c.name)
+                    c.sampleRate?.let { add(hz(it.toFloat())) }
+                    c.bits?.let { add("${it}-bit") }
+                    c.ldac?.let { add(it.label) }
+                }.joinToString(" · ")
+                SignalMetaRow("Códec A2DP", codecDetail)
+                if (c.alternatives.isNotEmpty()) {
+                    SignalMetaRow("Disponibles", c.alternatives.joinToString(", "))
+                }
+                c.better?.let { better ->
+                    Text(
+                        "Tu dispositivo también soporta $better para mayor calidad.",
+                        color = accent,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+            is BluetoothCodecWatcher.State.LeAudio -> {
+                SignalMetaRow("Bluetooth LE", btState.device)
+            }
+            is BluetoothCodecWatcher.State.NeedsPermission -> {
+                SignalMetaRow("Bluetooth", "${btState.device} (requiere permiso de dispositivos cercanos)")
+            }
+            is BluetoothCodecWatcher.State.Unknown -> {
+                SignalMetaRow("Bluetooth", "${btState.device} (códec no expuesto por el sistema)")
+            }
+            BluetoothCodecWatcher.State.None -> Unit
+        }
+
+        if (usbDac != null) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            SignalMetaRow("USB DAC", listOfNotNull(usbDac.maker, usbDac.name).joinToString(" · "))
+            val specs = buildList {
+                usbDac.uacVersion?.let { add("UAC $it") }
+                usbDac.asyncClock?.let { add(if (it) "Reloj asíncrono" else "Síncrono") }
+                usbDac.maxPowerMa?.let { add("${it} mA") }
+            }.joinToString(" · ")
+            if (specs.isNotBlank()) SignalMetaRow("Descriptor USB", specs)
+            if (usbDac.rates.isNotEmpty()) {
+                SignalMetaRow("Frecuencias", usbDac.rates.joinToString(" / ") { hz(it.toFloat()) })
+            }
+            if (usbDac.bitDepths.isNotEmpty()) {
+                SignalMetaRow("Profundidad", usbDac.bitDepths.joinToString(" / ") { "${it}-bit" })
+            }
+            usbDac.bitPerfect?.takeIf { it.isNotEmpty() }?.let { formats ->
+                val summary = formats.take(4).joinToString(", ") { "${hz(it.sampleRate.toFloat())}/${it.bits}b" }
+                SignalMetaRow("Bit-Perfect A14+", summary)
+            }
+        }
     }
 }
 
@@ -509,14 +748,18 @@ private fun CrossfadeCard(accent: Color, blockedReason: String?) {
     val context = LocalContext.current
     val store = remember { CrossfadeStore.get(context) }
     val config by store.config.collectAsState()
+    val liveStatus by store.status.collectAsState()
+    val activeStyleLabel = config.selectedStyle?.label ?: "Automático"
 
     SoundCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Crossfade · SilkBlend", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Crossmix · Motor DJ", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = if (config.enabled) "Cruce suave de ${config.durationSec} s · ${config.curve.label}"
-                    else "Transición continua entre pistas y streaming de YouTube",
+                    text = if (config.enabled) {
+                        if (config.smartMix) "$activeStyleLabel · ${config.length.label} · BPM ${config.tempoMatch.label}"
+                        else "$activeStyleLabel · ${config.durationSec} s"
+                    } else "27 estilos DJ de Mochy, BPM y cruce sin cortes",
                     color = Color.White.copy(alpha = 0.55f),
                     fontSize = 12.sp
                 )
@@ -529,9 +772,109 @@ private fun CrossfadeCard(accent: Color, blockedReason: String?) {
         }
 
         if (config.enabled) {
+            if (liveStatus.isNotBlank()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = 0.12f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = accent, modifier = Modifier.size(16.dp))
+                    Text(liveStatus, color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp, maxLines = 2)
+                }
+            }
+
+            // Quick style chips
+            val quickStyles: List<Pair<String, CrossmixStyle?>> = listOf(
+                "Automático" to null,
+                "Silk blend" to CrossmixStyle.SilkBlend,
+                "Bass swap" to CrossmixStyle.BassSwap,
+                "Filter sweep" to CrossmixStyle.FilterSweep,
+                "Dampen" to CrossmixStyle.Dampen,
+                "Echo out" to CrossmixStyle.EchoOut,
+                "Reverb wash" to CrossmixStyle.ReverbWash,
+                "Tape stop" to CrossmixStyle.TapeStop,
+                "Backspin" to CrossmixStyle.Backspin
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                quickStyles.forEach { (label, style) ->
+                    FilterChip(
+                        selected = config.selectedStyle == style,
+                        onClick = { store.save(config.copy(styleName = style?.name)) },
+                        label = { Text(label, fontSize = 12.sp, maxLines = 1) },
+                        colors = soundChipColors()
+                    )
+                }
+            }
+
+            // Full 27-style selector
+            val allStyleEntries = remember { listOf<CrossmixStyle?>(null) + CrossmixStyle.entries }
+            val allStyleLabels = remember { allStyleEntries.map { it?.label ?: "Automático" } }
+            val selectedStyleIndex = allStyleEntries.indexOf(config.selectedStyle).coerceAtLeast(0)
+            SoundChoice(
+                label = "Todos los estilos (27)",
+                value = allStyleLabels[selectedStyleIndex],
+                values = allStyleLabels
+            ) { index ->
+                store.save(config.copy(styleName = allStyleEntries[index]?.name))
+            }
+
+            SoundSwitch("Análisis DJ automático (BPM y compases)", config.smartMix) {
+                store.save(config.copy(smartMix = it))
+            }
+
+            if (config.smartMix) {
+                Text("Duración de mezcla", color = Color.White.copy(alpha = 0.72f), fontSize = 12.5.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CrossmixLength.entries.forEach { len ->
+                        FilterChip(
+                            selected = config.length == len,
+                            onClick = { store.save(config.copy(length = len)) },
+                            modifier = Modifier.weight(1f),
+                            label = { Text(len.label, fontSize = 12.sp, maxLines = 1) },
+                            colors = soundChipColors()
+                        )
+                    }
+                }
+
+                Text("Emparejar tempo (BPM)", color = Color.White.copy(alpha = 0.72f), fontSize = 12.5.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CrossmixTempoMatch.entries.forEach { mode ->
+                        FilterChip(
+                            selected = config.tempoMatch == mode,
+                            onClick = { store.save(config.copy(tempoMatch = mode)) },
+                            modifier = Modifier.weight(1f),
+                            label = { Text(mode.label, fontSize = 12.sp, maxLines = 1) },
+                            colors = soundChipColors()
+                        )
+                    }
+                }
+
+                if (config.selectedStyle == null) {
+                    SoundSwitch("Efectos creativos (Backspin, Tape Stop)", config.stunts) {
+                        store.save(config.copy(stunts = it))
+                    }
+                }
+
+                SoundSwitch("Respetar álbumes continuos", config.respectContinuousAlbums) {
+                    store.save(config.copy(respectContinuousAlbums = it))
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Duración del cruce", color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        if (config.smartMix) "Duración manual / sin BPM" else "Duración del cruce",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
                     Text("${config.durationSec} s", color = accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Slider(
@@ -543,38 +886,28 @@ private fun CrossfadeCard(accent: Color, blockedReason: String?) {
                 )
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CrossfadeCurve.entries.forEach { curve ->
-                    FilterChip(
-                        selected = config.curve == curve,
-                        onClick = { store.save(config.copy(curve = curve)) },
-                        modifier = Modifier.weight(1f),
-                        label = { Text(curve.label, fontSize = 12.sp, maxLines = 1) },
-                        colors = soundChipColors()
-                    )
-                }
+            SoundSwitch("Mezclar al saltar canción", config.manualSkipFade) {
+                store.save(config.copy(manualSkipFade = it))
             }
 
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = { store.requestTestMix() },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = accent)
+            ) {
+                Text("Probar mezcla ahora", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+            }
+
+            if (blockedReason != null) {
                 Text(
-                    "Mezclar al saltar canción",
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = config.manualSkipFade,
-                    onCheckedChange = { store.save(config.copy(manualSkipFade = it)) },
-                    colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = Color(0xFF121317))
+                    text = blockedReason,
+                    color = Color(0xFFFBBF24),
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
                 )
             }
-
-            Text(
-                text = blockedReason ?: "Pre-carga la siguiente pista de YouTube para cruzar sin cortes.",
-                color = if (blockedReason != null) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.50f),
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp
-            )
         }
     }
 }
@@ -935,7 +1268,7 @@ private fun SoundChoice(label: String, value: String, values: List<String>, onSe
             TextButton(onClick = { open = true }) {
                 Text(value, color = LocalArtworkAccent.current, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Color(0xFF202127)) {
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = LocalOverlaySurface.current) {
                 values.forEachIndexed { index, text ->
                     DropdownMenuItem(
                         text = { Text(text, color = if (text == value) LocalArtworkAccent.current else Color.White) },

@@ -34,9 +34,11 @@ class YangAudioService : MediaSessionService() {
     private var sessionArtwork: SessionArtworkPublisher? = null
 
     private var player: ExoPlayer? = null
+    private var crossfadeBus: com.yang.player.audio.YangCrossfadeBus? = null
     private var crossfadeEngine: YangCrossfadeEngine? = null
     private var forwardingPlayer: YangDopForwardingPlayer? = null
     private var mediaSession: MediaSession? = null
+    private var audioAnalyticsListener: AnalyticsListener? = null
     private lateinit var checkpoint: PlaybackSessionStore
     private var listeningTracker: ServiceListeningTracker? = null
     private val checkpointHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -61,31 +63,66 @@ class YangAudioService : MediaSessionService() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
-        // 2. Build ExoPlayer using YangRenderersFactory (shared PCM crossfade mixer + Yin/Yang DSP)
-        val crossfadeMixer = com.yang.player.audio.YangCrossfadeMixer()
-        val renderersFactory = YangRenderersFactory(this, crossfadeMixer)
+        // 2. Build ExoPlayer using YangCrossfadeBus + YangRenderersFactory (shared PCM bus + Yin/Yang DSP)
+        val bus = com.yang.player.audio.YangCrossfadeBus(this)
+        val initialDeckSink = bus.createDeckSink(com.yang.player.audio.DeckRole.SOLO_DRIVER)
+        val renderersFactory = YangRenderersFactory(this, initialDeckSink)
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 50_000, 1_000, 2_500)
+                .setBufferDurationsMs(15_000, 50_000, 500, 1_500)
                 .build())
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(OnlinePlayback.factory(this)))
-            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
-            .setHandleAudioBecomingNoisy(true)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
+            .setHandleAudioBecomingNoisy(false)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         exoPlayer.trackSelectionParameters = TrackSelectionParameters.Builder(this)
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
 
         val audioEngine = AudioEngineStore.get(this)
-        val crossfade = YangCrossfadeEngine(this, exoPlayer, crossfadeMixer) { item ->
-            forwardingPlayer?.isDsdItem(item) == true
+        val analyticsListener = object : AnalyticsListener {
+            override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) { audioEngine.decoder(decoderName) }
+            override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?) {
+                audioEngine.source(format.sampleMimeType.orEmpty(), format.averageBitrate)
+                val item = if (eventTime.windowIndex in 0 until eventTime.timeline.windowCount)
+                    eventTime.timeline.getWindow(eventTime.windowIndex, androidx.media3.common.Timeline.Window()).mediaItem else null
+                val source = android.os.Bundle(item?.mediaMetadata?.extras ?: android.os.Bundle())
+                source.putString("sourceId", item?.mediaId.orEmpty())
+                source.putString("sourceTitle", item?.mediaMetadata?.title?.toString().orEmpty())
+                if (format.sampleRate > 0) source.putInt("sourceRate", format.sampleRate)
+                val codec = when (format.sampleMimeType) {
+                    "audio/flac" -> "FLAC"; "audio/mpeg" -> "MP3"; "audio/mp4a-latm" -> "AAC"
+                    "audio/opus" -> "Opus"; "audio/vorbis" -> "Vorbis"; "audio/raw" -> "PCM"
+                    else -> source.getString("sourceCodec", format.sampleMimeType.orEmpty())
+                }
+                source.putString("sourceCodec", codec)
+                com.yang.player.audio.YinConnector.get(this@YangAudioService).updateSource(source)
+            }
         }
-        val dopPlayer = YangDopForwardingPlayer(this, exoPlayer, crossfade) { source ->
+        audioAnalyticsListener = analyticsListener
+        exoPlayer.addAnalyticsListener(analyticsListener)
+
+        val swappable = SwappableExoPlayer(exoPlayer)
+        val crossfade = YangCrossfadeEngine(
+            context = this,
+            swappable = swappable,
+            bus = bus,
+            initialDeckSink = initialDeckSink,
+            isDsdItem = { item -> forwardingPlayer?.isDsdItem(item) == true },
+            onPlayerPromoted = { newActive, oldOutgoing ->
+                oldOutgoing.removeAnalyticsListener(analyticsListener)
+                newActive.addAnalyticsListener(analyticsListener)
+                forwardingPlayer?.let { SleepTimerStore.attach(it, newActive) }
+                player = newActive
+            }
+        )
+        val dopPlayer = YangDopForwardingPlayer(this, swappable, bus, crossfade) { source ->
             val codec = source.getString("sourceCodec", "DSD")
             val dsdRate = source.getInt("sourceRate", 5644800)
             audioEngine.decoder("Yin DoP")
             audioEngine.source("audio/$codec", dsdRate * 2)
         }
+        crossfadeBus = bus
         player = exoPlayer
         crossfadeEngine = crossfade
         forwardingPlayer = dopPlayer
@@ -109,25 +146,6 @@ class YangAudioService : MediaSessionService() {
         }
         listeningTracker = ServiceListeningTracker(this, dopPlayer)
         SleepTimerStore.attach(dopPlayer, exoPlayer)
-        exoPlayer.addAnalyticsListener(object : AnalyticsListener {
-            override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) { audioEngine.decoder(decoderName) }
-            override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?) {
-                audioEngine.source(format.sampleMimeType.orEmpty(), format.averageBitrate)
-                val item = if (eventTime.windowIndex in 0 until eventTime.timeline.windowCount)
-                    eventTime.timeline.getWindow(eventTime.windowIndex, androidx.media3.common.Timeline.Window()).mediaItem else null
-                val source = android.os.Bundle(item?.mediaMetadata?.extras ?: android.os.Bundle())
-                source.putString("sourceId", item?.mediaId.orEmpty())
-                source.putString("sourceTitle", item?.mediaMetadata?.title?.toString().orEmpty())
-                if (format.sampleRate > 0) source.putInt("sourceRate", format.sampleRate)
-                val codec = when (format.sampleMimeType) {
-                    "audio/flac" -> "FLAC"; "audio/mpeg" -> "MP3"; "audio/mp4a-latm" -> "AAC"
-                    "audio/opus" -> "Opus"; "audio/vorbis" -> "Vorbis"; "audio/raw" -> "PCM"
-                    else -> source.getString("sourceCodec", format.sampleMimeType.orEmpty())
-                }
-                source.putString("sourceCodec", codec)
-                com.yang.player.audio.YinConnector.get(this@YangAudioService).updateSource(source)
-            }
-        })
 
         // 3. PendingIntent for opening MainActivity on notification click
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
@@ -186,6 +204,9 @@ class YangAudioService : MediaSessionService() {
         }
         crossfadeEngine?.release()
         crossfadeEngine = null
+        crossfadeBus?.release()
+        crossfadeBus = null
+        audioAnalyticsListener = null
         forwardingPlayer = null
         player = null
         super.onDestroy()

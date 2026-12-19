@@ -231,8 +231,32 @@ class MusicPlayerController(private val context: Context) {
             controller.setMediaItems(mediaItems, index, start)
             controller.prepare()
             controller.play()
-            queue.getOrNull(index + 1)?.takeIf { it.isOnline }?.let { OnlinePlayback.prefetch(context, it.mediaUri) }
+            prefetchUpcoming(queue, index)
         }
+    }
+
+    private fun prefetchUpcoming(queue: List<Song>, currentIndex: Int) {
+        val nextUris = listOfNotNull(queue.getOrNull(currentIndex + 1), queue.getOrNull(currentIndex + 2))
+            .filter { it.isOnline }
+            .map { it.mediaUri }
+        if (nextUris.isNotEmpty()) OnlinePlayback.prefetchQueue(context, nextUris)
+    }
+
+    private fun prefetchUpcoming(controller: MediaController) {
+        val timeline = controller.currentTimeline
+        if (timeline.isEmpty) return
+        val repeat = if (controller.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else controller.repeatMode
+        val current = controller.currentMediaItemIndex
+        val uris = ArrayList<String>(2)
+        var idx = timeline.getNextWindowIndex(current, repeat, controller.shuffleModeEnabled)
+        while (idx != androidx.media3.common.C.INDEX_UNSET && idx != current && uris.size < 2) {
+            if (idx in 0 until controller.mediaItemCount) {
+                val uri = controller.getMediaItemAt(idx).localConfiguration?.uri?.toString()
+                if (uri != null && uri.startsWith("yangyoutube://")) uris.add(uri)
+            }
+            idx = timeline.getNextWindowIndex(idx, repeat, controller.shuffleModeEnabled)
+        }
+        if (uris.isNotEmpty()) OnlinePlayback.prefetchQueue(context, uris)
     }
 
     internal fun requestAutomaticUpcoming(song: Song, loadUpcoming: suspend () -> List<Song>) {
@@ -276,7 +300,7 @@ class MusicPlayerController(private val context: Context) {
             val needsPrefetch = !controller.hasNextMediaItem()
             _playerState.update { it.copy(queue = it.queue + additions) }
             controller.addMediaItems(additions.map { PlaybackSessionStore.item(it, true) })
-            if (needsPrefetch) OnlinePlayback.prefetch(context, additions.first().mediaUri)
+            if (needsPrefetch) OnlinePlayback.prefetchQueue(context, additions.take(2).map { it.mediaUri })
             if (atEnd && firstNewIndex in 0 until controller.mediaItemCount) {
                 controller.seekToDefaultPosition(firstNewIndex)
                 controller.play()
@@ -483,7 +507,7 @@ class MusicPlayerController(private val context: Context) {
                 controller.prepare()
                 controller.play()
                 startProgressTracking()
-                state.queue.getOrNull(index + 1)?.takeIf { it.isOnline }?.let { OnlinePlayback.prefetch(context, it.mediaUri) }
+                prefetchUpcoming(state.queue, index)
             } else playSong(song, state.queue, queueIndex = index)
         }
     }
@@ -556,6 +580,7 @@ class MusicPlayerController(private val context: Context) {
                 flushListeningHistory()
                 sessionSong = null
             }
+            mediaController?.let(::prefetchUpcoming)
         }
         override fun onPlayerError(error: PlaybackException) {
             Log.e("YangPlayer", "Playback error: ${error.errorCodeName}")

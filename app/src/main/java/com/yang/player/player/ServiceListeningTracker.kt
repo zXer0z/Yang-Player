@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.yang.player.data.ListeningHistoryStore
+import com.yang.player.data.ListeningSource
 import com.yang.player.data.ServerLibrary
 import java.util.concurrent.Executors
 
@@ -24,6 +25,12 @@ class ServiceListeningTracker(context: Context, private val player: Player) : Pl
     private var pending = 0L
     private var qualified = false
     private var wasPlaying = false
+    private var snapTitle = ""
+    private var snapArtist = ""
+    private var snapAlbum = ""
+    private var snapUri = ""
+    private var snapArt = ""
+    private var snapSource = ""
     private var lastTick = SystemClock.elapsedRealtime()
     private val tick = object : Runnable { override fun run() { sample(); schedule() } }
     init { active = this; player.addListener(this); sample(); schedule() }
@@ -38,6 +45,27 @@ class ServiceListeningTracker(context: Context, private val player: Player) : Pl
         }
     }
 
+    private fun captureSnapshot(item: MediaItem?, trackId: String) {
+        if (item == null || trackId.isBlank()) {
+            snapTitle = ""; snapArtist = ""; snapAlbum = ""; snapUri = ""; snapArt = ""; snapSource = ""
+            return
+        }
+        val meta = item.mediaMetadata
+        val extras = meta.extras
+        snapTitle = meta.title?.toString().orEmpty()
+        snapArtist = meta.artist?.toString().orEmpty()
+        snapAlbum = meta.albumTitle?.toString().orEmpty()
+        snapUri = extras?.getString("yangUri")
+            ?: item.localConfiguration?.uri?.toString()
+            ?: item.requestMetadata.mediaUri?.toString().orEmpty()
+        snapArt = meta.artworkUri?.toString().orEmpty()
+        snapSource = when {
+            trackId.startsWith("yt:") || snapUri.startsWith("yangyoutube://") -> ListeningSource.YOUTUBE.name
+            trackId.startsWith(ServerLibrary.SCHEME) || snapUri.startsWith(ServerLibrary.SCHEME) -> ListeningSource.NAVIDROME.name
+            else -> ListeningSource.LOCAL.name
+        }
+    }
+
     private fun schedule() {
         handler.removeCallbacks(tick)
         if (player.isPlaying) handler.postDelayed(tick, 1000)
@@ -45,7 +73,8 @@ class ServiceListeningTracker(context: Context, private val player: Player) : Pl
     private fun sample(forceNew: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         val delta = if (wasPlaying && id.isNotBlank()) (now - lastTick).coerceIn(0L, 5000L) else 0L
-        val currentId = player.currentMediaItem?.mediaId.orEmpty()
+        val currentItem = player.currentMediaItem
+        val currentId = currentItem?.mediaId.orEmpty()
         val changed = currentId != id || forceNew
         total += delta; pending += delta
         position = if (!changed) player.currentPosition.coerceAtLeast(0) else (position + delta).let { if (duration > 0) minOf(it, duration) else it }
@@ -54,11 +83,14 @@ class ServiceListeningTracker(context: Context, private val player: Player) : Pl
             flushPending()
             id = currentId; total = 0; pending = 0; qualified = false
             position = player.currentPosition.coerceAtLeast(0)
+            captureSnapshot(currentItem, currentId)
             if (currentId.startsWith(ServerLibrary.SCHEME) && player.isPlaying) {
                 reportCloudScrobble(currentId, submission = false)
             }
+        } else if (snapTitle.isBlank() && currentItem != null) {
+            captureSnapshot(currentItem, currentId)
         }
-        duration = player.duration.takeIf { it > 0 } ?: player.currentMediaItem?.mediaMetadata?.extras?.getLong("yangDuration")?.takeIf { it > 0 } ?: 0L
+        duration = player.duration.takeIf { it > 0 } ?: currentItem?.mediaMetadata?.extras?.getLong("yangDuration")?.takeIf { it > 0 } ?: 0L
         wasPlaying = player.isPlaying
         val threshold = if (duration > 0) minOf(30_000L, (duration / 2).coerceAtLeast(1000L)) else 30_000L
         if (!wasPlaying || pending >= 15_000L || (!qualified && total >= threshold)) flushPending()
@@ -69,7 +101,19 @@ class ServiceListeningTracker(context: Context, private val player: Player) : Pl
         val qualifies = !qualified && total >= threshold
         val positionChanged = history.profile.value.tracks[id]?.resumePositionMs != position
         if (pending > 0 || qualifies || positionChanged) {
-            history.record(id, pending, position, qualifies)
+            history.record(
+                songId = id,
+                listenedMs = pending,
+                positionMs = position,
+                qualifiedPlay = qualifies,
+                title = snapTitle,
+                artist = snapArtist,
+                album = snapAlbum,
+                durationMs = duration,
+                mediaUri = snapUri,
+                artworkUri = snapArt,
+                source = snapSource
+            )
             if (qualifies && id.startsWith(ServerLibrary.SCHEME)) {
                 reportCloudScrobble(id, submission = true)
             }

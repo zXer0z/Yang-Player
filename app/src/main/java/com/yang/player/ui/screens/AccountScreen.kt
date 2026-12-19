@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -35,7 +36,7 @@ import com.yang.player.online.OnlineCoordinator
 import com.yang.player.ui.theme.LocalArtworkAccent
 
 @Composable
-fun AccountScreen(online: OnlineCoordinator, bottomContentPadding: Dp) {
+fun AccountScreen(online: OnlineCoordinator, bottomContentPadding: Dp, onBack: (() -> Unit)? = null) {
     val account by online.account.collectAsState()
     val busy by online.accountBusy.collectAsState()
     val state by online.state.collectAsState()
@@ -50,9 +51,21 @@ fun AccountScreen(online: OnlineCoordinator, bottomContentPadding: Dp) {
         dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Conservar sesión") } })
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)
-        .padding(top = 24.dp, bottom = bottomContentPadding + 16.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        .padding(top = if (onBack != null) 12.dp else 24.dp, bottom = bottomContentPadding + 16.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Cuenta", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            if (onBack != null) {
+                Row(
+                    Modifier.fillMaxWidth().offset(x = (-12).dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver", tint = accent)
+                    }
+                    Text("Cuenta", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Text("Cuenta", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            }
             Text("Tu conexión con YouTube Music", color = Color.White.copy(alpha = .5f), fontSize = 14.sp)
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
@@ -74,20 +87,20 @@ fun AccountScreen(online: OnlineCoordinator, bottomContentPadding: Dp) {
                 }
             }
             if (!account.connected) {
-                Text("Lleva tus playlists y recomendaciones de YouTube Music a la pestaña Online.", color = Color.White.copy(alpha = .7f), fontSize = 15.sp, lineHeight = 22.sp)
+                Text("Lleva tus playlists y recomendaciones de YouTube Music a tu inicio de YouTube.", color = Color.White.copy(alpha = .7f), fontSize = 15.sp, lineHeight = 22.sp)
                 Button(enabled = !busy, onClick = { context.activity()?.let(online::login) },
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF111318)),
                     shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                     Text(if (busy) "Conectando…" else "Conectar YouTube Music", fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                Text("Tus playlists y recomendaciones personales te esperan en Online.", color = Color.White.copy(alpha = .65f), fontSize = 14.sp, lineHeight = 21.sp)
+                Text("Tus playlists y recomendaciones personales están disponibles en YouTube.", color = Color.White.copy(alpha = .65f), fontSize = 14.sp, lineHeight = 21.sp)
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = accent)
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .04f)).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            AccountFeature(Icons.AutoMirrored.Rounded.QueueMusic, "Tus playlists", "Encuentra tus listas en la pestaña Online.", accent)
+            AccountFeature(Icons.AutoMirrored.Rounded.QueueMusic, "Tus playlists", "Encuentra tus listas directamente en el inicio de YouTube.", accent)
             HorizontalDivider(color = Color.White.copy(alpha = .07f))
             AccountFeature(Icons.Rounded.MusicNote, "Un inicio para ti", "Descubre las recomendaciones de tu cuenta.", accent)
         }

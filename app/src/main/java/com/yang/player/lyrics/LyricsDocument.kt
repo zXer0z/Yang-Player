@@ -7,21 +7,33 @@ data class LyricsDocument(
     val lines: List<LyricLine>,
     val language: LyricsLanguage? = null,
     val translation: LyricsDocument? = null,
-    private val showInstrumentalBreaks: Boolean = true
+    private val showInstrumentalBreaks: Boolean = true,
+    val provider: String = ""
 ) {
     val synchronized = lines.any { it.startMs != null }
     val enhanced = lines.any { it.segments.isNotEmpty() }
-    // Only explicit cue ends or the end of a timed word can establish silence.
-    // Plain LRC without such markers cannot tell us when the vocal actually ends.
+    // Supports explicit cue/word ends as well as plain synced LRC intros (>= 5s)
+    // and inter-line gaps (>= 8.5s) where a vocal phrase naturally wraps up.
     val instrumentalBreaks: List<InstrumentalBreak> = buildList {
         if (!showInstrumentalBreaks) return@buildList
         var vocalEnd = 0L
+        var hasSeenTimedLine = false
+        var prevHadExplicitEnd = false
         lines.forEachIndexed { index, line ->
             val start = line.startMs ?: return@forEachIndexed
-            if (start - vocalEnd >= 5000) add(InstrumentalBreak(vocalEnd, start, index))
+            if (!hasSeenTimedLine) {
+                if (start >= 5_000L) add(InstrumentalBreak(0L, start, index))
+                hasSeenTimedLine = true
+            } else if (prevHadExplicitEnd) {
+                if (start - vocalEnd >= 5_000L) add(InstrumentalBreak(vocalEnd, start, index))
+            } else {
+                // Plain synced LRC has no endMs: assume ~3.5s for the previous line when gap >= 8.5s.
+                if (start - vocalEnd >= 8_500L) add(InstrumentalBreak(vocalEnd + 3_500L, start, index))
+            }
             val wordEnd = line.segments.maxOfOrNull { it.endMs }
-            val end = if (wordEnd != null) minOf(wordEnd, line.endMs ?: wordEnd) else line.endMs ?: start
-            vocalEnd = maxOf(vocalEnd, end, start)
+            val explicitEnd = if (wordEnd != null) minOf(wordEnd, line.endMs ?: wordEnd) else line.endMs
+            prevHadExplicitEnd = explicitEnd != null
+            vocalEnd = maxOf(vocalEnd, explicitEnd ?: start, start)
         }
     }
 

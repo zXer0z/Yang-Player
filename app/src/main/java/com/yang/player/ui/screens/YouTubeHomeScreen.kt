@@ -1,21 +1,23 @@
 package com.yang.player.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -26,9 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -46,7 +46,12 @@ import com.yang.player.ui.theme.TextWhite
 import kotlinx.coroutines.CancellationException
 import java.time.LocalTime
 
-private enum class HomePage(val title: String) { HISTORY("Historial"), LATER("Ver más tarde"), PLAYLISTS("Tus playlists"), UPLOADS("Novedades de tus canales") }
+private enum class HomePage(val title: String, val chipLabel: String) {
+    HISTORY("Historial", "Historial"),
+    LATER("Ver más tarde", "Más tarde"),
+    PLAYLISTS("Tus playlists", "Playlists"),
+    UPLOADS("Novedades de tus canales", "Canales")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,12 +65,14 @@ internal fun YouTubeHomeScreen(
     onPlay: (Song) -> Unit,
     onResume: (YouTubeHistoryItem) -> Unit,
     onPlaylist: (OnlinePlaylist) -> Unit,
-    onFeedback: (Song, Boolean) -> Unit
+    onFeedback: (Song, Boolean) -> Unit,
+    currentSongId: String? = null,
+    isPlaying: Boolean = false,
+    onPlayToggle: (Song) -> Unit = onPlay
 ) {
     val state by online.state.collectAsState()
     val account by online.account.collectAsState()
     val preferences by online.preferences.collectAsState()
-    val clipboard = LocalClipboardManager.current
     val accent = LocalArtworkAccent.current
     var page by rememberSaveable { mutableStateOf<HomePage?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -78,9 +85,22 @@ internal fun YouTubeHomeScreen(
     var uploadsError by remember { mutableStateOf(false) }
     val pinnedHistory = remember(online, account.handle, account.connected, refresh) { online.homeHistory(history) }
     val videoSeed = pinnedHistory.firstOrNull { it.song.durationMs >= 480_000L }?.song
-    val musicSeed = pinnedHistory.firstOrNull { it.song.durationMs in 1L until 480_000L }?.song
     val videoPicks by rememberYouTubePicks(online, videoSeed, music = false, refresh)
-    val musicPicks by rememberYouTubePicks(online, musicSeed, music = true, refresh)
+    val musicPicks by produceState(emptyList<Song>(), online, pinnedHistory, refresh) {
+        value = try {
+            online.homeMusicPicks(pinnedHistory)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+    val shelfSongs = remember(state.shelves, preferences) {
+        state.shelves.flatMap { it.songs }.filter(preferences::allows).distinctBy(Song::id)
+    }
+    val recentIds = remember(pinnedHistory) {
+        pinnedHistory.take(12).mapTo(mutableSetOf()) { it.song.id }
+    }
     val savedIds = remember(preferences.watchLater) { preferences.watchLater.mapTo(mutableSetOf(), Song::id) }
 
     BackHandler(page != null) { page = null }
@@ -187,62 +207,70 @@ internal fun YouTubeHomeScreen(
 
             item("header") { HomeHeader(if (account.connected) account.name else "YouTube", greeting, account.avatar, onAccount) }
             item("sources") { sourceSelector() }
-            item("search") {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(CircleShape)
-                        .background(TextWhite.copy(alpha = .075f)).padding(end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        Modifier.weight(1f).clickable { onSearch(null) }.heightIn(min = 48.dp).padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.Search, null, tint = accent)
-                        Text("Buscar en YouTube", color = TextWhite.copy(alpha = .82f), fontSize = 14.sp)
-                    }
-                    IconButton(onClick = {
-                        val link = clipboard.getText()?.text?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-                        onSearch(link)
-                    }) { Icon(Icons.Rounded.ContentPaste, "Pegar enlace de YouTube", tint = accent, modifier = Modifier.size(21.dp)) }
+            item("library_chips") {
+                val destinations = buildList {
+                    add(null)
+                    add(HomePage.HISTORY)
+                    add(HomePage.LATER)
+                    add(HomePage.PLAYLISTS)
+                    if (preferences.following.isNotEmpty()) add(HomePage.UPLOADS)
                 }
-            }
-            val featured = online.featuredHomeSong((musicPicks + discovery).filter(preferences::allows))?.takeIf(preferences::allows)
-            if (featured != null) item("featured") {
-                FeaturedYouTubeSong(featured) { onPlay(featured) }
-            }
-
-            item("library_shortcuts") {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    listOf(HomePage.HISTORY, HomePage.LATER, HomePage.PLAYLISTS).forEach { destination ->
-                        TextButton(onClick = {
-                            if (destination == HomePage.PLAYLISTS && !account.connected) onAccount() else page = destination
-                        }) {
-                            Text(
-                                when (destination) {
-                                    HomePage.HISTORY -> "Historial"
-                                    HomePage.LATER -> "Más tarde"
-                                    else -> "Playlists"
-                                },
-                                color = accent, fontSize = 13.sp
-                            )
-                        }
+                YouTubeHomeChipsRow(
+                    destinations = destinations,
+                    selected = page,
+                    onSelect = { destination ->
+                        if (destination == HomePage.PLAYLISTS && !account.connected) onAccount() else page = destination
                     }
-                }
+                )
             }
-            val listening = (musicPicks + discovery).filter(preferences::allows).distinctBy(Song::id).take(8)
+            val featuredCandidates = (shelfSongs + musicPicks + discovery).filter(preferences::allows).distinctBy(Song::id)
+            val featured = online.featuredHomeSong(featuredCandidates, recentIds)?.takeIf(preferences::allows)
+            val heroSongs = buildList {
+                if (featured != null) add(featured)
+                addAll(featuredCandidates.filter { it.id != featured?.id && it.id !in recentIds })
+                addAll(featuredCandidates.filter { it.id != featured?.id })
+            }.distinctBy(Song::id).take(5)
+            if (heroSongs.isNotEmpty()) item("featured") {
+                HeroContinueListeningCarousel(
+                    featuredSongs = heroSongs,
+                    currentPlayingSongId = currentSongId,
+                    isPlaying = isPlaying,
+                    onSongClick = onPlay,
+                    onPlayToggle = onPlayToggle
+                )
+            }
+            val heroIds = heroSongs.mapTo(mutableSetOf(), Song::id)
+            val listeningPool = (musicPicks + shelfSongs + discovery)
+                .filter(preferences::allows)
+                .distinctBy(Song::id)
+            val listeningWithoutAllHero = listeningPool.filter { it.id !in heroIds }
+            val listening = (if (listeningWithoutAllHero.size >= 6) listeningWithoutAllHero else listeningPool.filter { it.id != heroSongs.firstOrNull()?.id })
+                .take(12)
             item("listening_title") { YouTubeSectionTitle("Para escuchar") }
             if (listening.isNotEmpty()) {
-                item("listening_cards") { YouTubeCards(listening, onPlay, recommendationMenu) }
-            } else if (!discoveryBusy) {
+                item("listening_cards") { YouTubeMusicCards(listening, currentSongId, onPlay, recommendationMenu) }
+            } else if (!discoveryBusy && !state.loadingHome) {
                 item("listening_empty") {
                     HomeMessage(
                         if (discoveryError) "No se pudieron cargar las sugerencias." else "Busca una canción para empezar.",
                         if (discoveryError) "Reintentar" else "Buscar",
                         if (discoveryError) reload else { { onSearch(null) } }
                     )
+                }
+            }
+            state.shelves.take(6).forEachIndexed { index, shelf ->
+                val visibleSongs = shelf.songs.filter(preferences::allows)
+                val visiblePlaylists = shelf.playlists
+                if (visibleSongs.isNotEmpty()) {
+                    item("shelf_${index}_${shelf.title}") {
+                        YouTubeSectionTitle(shelf.title)
+                        YouTubeMusicCards(visibleSongs.take(12), currentSongId, onPlay, recommendationMenu)
+                    }
+                } else if (visiblePlaylists.isNotEmpty()) {
+                    item("shelf_${index}_${shelf.title}") {
+                        YouTubeSectionTitle(shelf.title)
+                        YouTubePlaylistCards(visiblePlaylists.take(10), onPlaylist)
+                    }
                 }
             }
             item("playlists_title") {
@@ -318,6 +346,142 @@ private fun YouTubeSectionTitle(title: String, action: String = "", subtitle: St
 }
 
 @Composable
+private fun YouTubeHomeChipsRow(
+    destinations: List<HomePage?>,
+    selected: HomePage?,
+    onSelect: (HomePage?) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        destinations.forEach { destination ->
+            val isSelected = destination == selected
+            val backgroundColor by animateColorAsState(
+                targetValue = if (isSelected) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.07f),
+                animationSpec = tween(220),
+                label = "yt_chip_bg"
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (isSelected) Color(0xFF101216) else Color.White.copy(alpha = 0.65f),
+                animationSpec = tween(220),
+                label = "yt_chip_text"
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(backgroundColor)
+                    .clickable { onSelect(destination) }
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = destination?.chipLabel ?: "Todo",
+                    color = textColor,
+                    fontSize = 14.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubeMusicCards(
+    songs: List<Song>,
+    currentSongId: String?,
+    onPlay: (Song) -> Unit,
+    actions: @Composable (Song) -> Unit
+) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        itemsIndexed(songs.distinctBy(Song::id), key = { _, song -> song.id }) { index, song ->
+            YouTubeMusicCard(
+                song = song,
+                isCurrent = song.id == currentSongId,
+                modifier = Modifier.width(148.dp).enterMotion(song.id, (index % 4) * 45),
+                onPlay = { onPlay(song) },
+                action = { actions(song) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun YouTubeMusicCard(
+    song: Song,
+    isCurrent: Boolean,
+    modifier: Modifier,
+    onPlay: () -> Unit,
+    action: @Composable (() -> Unit)? = null
+) {
+    val accent = LocalArtworkAccent.current
+    Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onPlay)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White.copy(alpha = 0.055f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.18f),
+                modifier = Modifier.size(34.dp)
+            )
+            AsyncImage(
+                model = song.artworkUri,
+                contentDescription = song.title,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop
+            )
+            if (isCurrent) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(4.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.GraphicEq,
+                        contentDescription = "Reproduciendo",
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 2.dp, top = 6.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    song.title,
+                    color = if (isCurrent) accent else TextWhite,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    song.artist,
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            action?.invoke()
+        }
+    }
+}
+
+@Composable
 private fun YouTubeCards(songs: List<Song>, onPlay: (Song) -> Unit, actions: @Composable (Song) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         itemsIndexed(songs.distinctBy(Song::id), key = { _, song -> song.id }) { index, song ->
@@ -349,32 +513,6 @@ private fun YouTubePlaylistCards(playlists: List<OnlinePlaylist>, onPlaylist: (O
                     .background(SurfaceCard), contentScale = ContentScale.Crop)
                 Text(playlist.title, Modifier.padding(top = 6.dp), color = TextWhite, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-        }
-    }
-}
-
-@Composable
-private fun FeaturedYouTubeSong(song: Song, onPlay: () -> Unit) {
-    Box(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp).enterMotion(song.id, 70)
-            .height(224.dp).clip(RoundedCornerShape(28.dp)).background(SurfaceCard).clickable(onClick = onPlay)
-    ) {
-        AsyncImage(song.artworkUri, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-            listOf(Color.Black.copy(alpha = .04f), Color.Black.copy(alpha = .86f))
-        )))
-        Row(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
-            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(song.artist, color = Color.White.copy(alpha = .75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            FilledIconButton(
-                onClick = onPlay, modifier = Modifier.size(52.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = LocalArtworkAccent.current, contentColor = Color(0xFF101214))
-            ) { Icon(Icons.Rounded.PlayArrow, "Escuchar ${song.title}", Modifier.size(30.dp)) }
         }
     }
 }

@@ -90,6 +90,15 @@ class YinAudioSink private constructor(context: Context, private val local: Yang
             }
         } catch (error: Exception) { failed(error); false }
     }
+    fun bufferedDurationUs(): Long {
+        val remote = channel ?: return local.bufferedDurationUs()
+        val input = format ?: return 0L
+        val width = when (input.pcmEncoding) { 3 -> 1; 2 -> 2; 21 -> 3; else -> 4 }
+        val bytesPerSec = input.sampleRate.toLong().coerceAtLeast(8000L) * input.channelCount.coerceAtLeast(1) * width
+        val writtenUs = remote.written * 1_000_000L / bytesPerSec
+        val playedUs = runCatching { remote.status().getLong("positionUs") }.getOrDefault(writtenUs)
+        return (writtenUs - playedUs).coerceIn(0L, 2_000_000L)
+    }
     override fun playToEndOfStream() {
         val remote = channel
         if (remote == null) { local.playToEndOfStream(); return }

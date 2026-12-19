@@ -5,14 +5,16 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -29,28 +31,49 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.collectAsState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -69,36 +92,42 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
-import com.yang.player.lyrics.LyricLine
 import com.yang.player.lyrics.LyricEffects
+import com.yang.player.lyrics.LyricLine
 import com.yang.player.lyrics.LyricsDocument
 import com.yang.player.lyrics.LyricsLanguage
 import com.yang.player.lyrics.LyricsRepository
+import com.yang.player.lyrics.OnlineLyricsProviders
+import com.yang.player.lyrics.OnlineLyricsResult
 import com.yang.player.model.Song
 import com.yang.player.ui.theme.LocalArtworkAccent
+import com.yang.player.ui.theme.LocalOverlaySurface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.PI
-import kotlin.math.sin
+import kotlin.math.abs
 
 private data class LyricClockAnchor(val position: Long, val capturedAt: Long)
 
 @androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LyricsPane(
     song: Song,
@@ -114,9 +143,14 @@ fun LyricsPane(
     val repository = remember { LyricsRepository(context) }
     val completionRepository = remember { com.yang.player.data.OnlineMetadata.get(context) }
     val completionRevision by completionRepository.changes.collectAsState()
-    var onlineSearch by remember(song.mediaUri) { mutableStateOf(false) }
-    if (onlineSearch) MetadataCompletionSheet(song, onDismiss = { onlineSearch = false },
-        initialKind = com.yang.player.data.CompletionKind.LYRICS, onSaved = { onlineSearch = false })
+    var providerSheetOpen by remember(song.mediaUri) { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showOffsetBar by remember(song.id) { mutableStateOf(false) }
+    var offsetMs by remember(song.id) { mutableLongStateOf(repository.getOffsetMs(song)) }
+    var selectionMode by remember(song.id) { mutableStateOf(false) }
+    var selectedIndices by remember(song.id) { mutableStateOf(emptySet<Int>()) }
+    var sharingCard by remember { mutableStateOf(false) }
+
     val scope = rememberCoroutineScope()
     val accent = LocalArtworkAccent.current
     var document by remember(song.id) { mutableStateOf<LyricsDocument?>(null) }
@@ -141,134 +175,640 @@ fun LyricsPane(
             }
         }
     }
+
     LaunchedEffect(song.id, song.mediaUri, loadVersion, completionRevision) {
         loading = true
         error = null
+        offsetMs = repository.getOffsetMs(song)
         try {
             document = repository.load(song)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { error = "No se pudieron leer las letras de esta canción" }
         finally { loading = false }
     }
+
     val originalLanguage = document?.language
     val translation = document?.translation
     val translationLanguage = translation?.language
     val displayedDocument = if (translationLanguage != null && selectedLanguage == translationLanguage) translation else document
-    BackHandler(onBack = onClose)
+
+    BackHandler(onBack = {
+        if (selectionMode) {
+            selectionMode = false
+            selectedIndices = emptySet()
+        } else {
+            onClose()
+        }
+    })
+
     val anchor by rememberUpdatedState(remember(positionMs, isPlaying) {
         LyricClockAnchor(positionMs, SystemClock.elapsedRealtime())
     })
-    val clock = remember(song.id) { mutableLongStateOf(positionMs) }
-    LaunchedEffect(positionMs, isPlaying) { if (!isPlaying) clock.longValue = positionMs }
+    val rawClock = remember(song.id) { mutableLongStateOf(positionMs) }
+    LaunchedEffect(positionMs, isPlaying) { if (!isPlaying) rawClock.longValue = positionMs }
     LaunchedEffect(song.id, isPlaying, displayedDocument?.enhanced) {
         if (isPlaying) {
             while (isActive) withFrameNanos {
                 val sample = anchor
                 // Bound extrapolation so buffering cannot run lyrics far ahead.
-                clock.longValue = sample.position + (SystemClock.elapsedRealtime() - sample.capturedAt).coerceIn(0, 500)
+                rawClock.longValue = sample.position + (SystemClock.elapsedRealtime() - sample.capturedAt).coerceIn(0, 500)
             }
         }
     }
-    val activeBreak by remember(displayedDocument) { derivedStateOf { displayedDocument?.instrumentalBreakAt(clock.longValue) } }
-    val activeIndex by remember(displayedDocument) { derivedStateOf {
-        if (displayedDocument?.instrumentalBreakAt(clock.longValue) != null) -1 else displayedDocument?.activeIndex(clock.longValue) ?: -1
-    } }
+    val effectiveClock = remember(song.id) {
+        derivedStateOf { (rawClock.longValue + offsetMs).coerceAtLeast(0L) }
+    }
+    val activeBreak by remember(displayedDocument) { derivedStateOf { displayedDocument?.instrumentalBreakAt(effectiveClock.value) } }
+    val activeIndex by remember(displayedDocument) {
+        derivedStateOf {
+            if (displayedDocument?.instrumentalBreakAt(effectiveClock.value) != null) -1
+            else displayedDocument?.activeIndex(effectiveClock.value) ?: -1
+        }
+    }
     val list = rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
     var follow by remember(song.id) { mutableStateOf(true) }
     LaunchedEffect(dragging) { if (dragging) follow = false }
-    LaunchedEffect(activeIndex, activeBreak, follow, displayedDocument) {
+    LaunchedEffect(activeIndex, activeBreak, follow, displayedDocument, selectionMode) {
+        if (selectionMode) return@LaunchedEffect
         val target = activeBreak?.nextLineIndex ?: activeIndex
         if (follow && target >= 0) {
             list.animateScrollToItem(target, -(list.layoutInfo.viewportEndOffset * 0.28f).toInt())
         }
     }
 
+    if (providerSheetOpen) {
+        LyricsProviderSearchSheet(
+            song = song,
+            repository = repository,
+            accent = accent,
+            onDismiss = { providerSheetOpen = false },
+            onApplied = { doc ->
+                document = doc
+                providerSheetOpen = false
+                error = null
+                follow = true
+                selectionMode = false
+                selectedIndices = emptySet()
+            }
+        )
+    }
+
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(top = 10.dp, bottom = 8.dp)) {
-        Box(Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 5.dp)
-            .clip(CircleShape).background(Color.White.copy(alpha = 0.38f)))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver al reproductor", tint = Color.White) }
-            Text(
-                text = when { displayedDocument?.enhanced == true -> "Palabra por palabra"; displayedDocument?.synchronized == true -> "Letras sincronizadas"; else -> "Letras" },
-                color = Color.White.copy(alpha = 0.70f), fontSize = 13.sp,
-                modifier = Modifier.weight(1f), maxLines = 1
-            )
-            IconButton(onClick = { pickerSong = song; picker.launch(arrayOf("*/*")) }) {
-                Icon(Icons.Rounded.FolderOpen, "Elegir archivo de letras", tint = Color.White.copy(alpha = 0.75f))
+        Box(
+            Modifier.align(Alignment.CenterHorizontally)
+                .size(width = 36.dp, height = 5.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.38f))
+        )
+        // Compact themed top bar
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = {
+                if (selectionMode) {
+                    selectionMode = false
+                    selectedIndices = emptySet()
+                } else onClose()
+            }) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver al reproductor", tint = Color.White)
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Text(
+                    text = when {
+                        selectionMode -> "Selecciona hasta 5 líneas"
+                        displayedDocument?.enhanced == true -> "Palabra por palabra"
+                        displayedDocument?.synchronized == true -> "Letras sincronizadas"
+                        else -> "Letras"
+                    },
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = buildList {
+                    displayedDocument?.provider?.takeIf { it.isNotBlank() }?.let(this::add)
+                    if (offsetMs != 0L && displayedDocument?.synchronized == true) add(formatOffset(offsetMs))
+                }.joinToString(" · ").ifBlank { song.artist }
+                Text(
+                    text = subtitle,
+                    color = Color.White.copy(alpha = 0.58f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (displayedDocument != null && displayedDocument.synchronized) {
+                IconButton(onClick = { showOffsetBar = !showOffsetBar }) {
+                    Icon(
+                        Icons.Rounded.Tune,
+                        "Ajustar sincronización",
+                        tint = if (showOffsetBar || offsetMs != 0L) accent else Color.White.copy(alpha = 0.78f)
+                    )
+                }
+            }
+            if (displayedDocument != null) {
+                IconButton(onClick = {
+                    selectionMode = !selectionMode
+                    if (!selectionMode) selectedIndices = emptySet()
+                }) {
+                    Icon(
+                        Icons.Rounded.Share,
+                        "Compartir tarjeta de letra",
+                        tint = if (selectionMode) accent else Color.White.copy(alpha = 0.78f)
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Rounded.MoreVert, "Opciones de letras", tint = Color.White.copy(alpha = 0.78f))
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = LocalOverlaySurface.current
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Buscar en proveedores (LRCLIB, KuGou…)", color = Color.White) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = accent) },
+                        onClick = {
+                            menuExpanded = false
+                            providerSheetOpen = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Importar archivo (.lrc, .ttml, .srt)", color = Color.White) },
+                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = Color.White.copy(alpha = 0.8f)) },
+                        onClick = {
+                            menuExpanded = false
+                            pickerSong = song
+                            picker.launch(arrayOf("*/*"))
+                        }
+                    )
+                    if (displayedDocument != null) {
+                        DropdownMenuItem(
+                            text = { Text("Eliminar letra", color = Color(0xFFFF8A80)) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF8A80)) },
+                            onClick = {
+                                menuExpanded = false
+                                scope.launch {
+                                    repository.removeLyrics(song)
+                                    document = null
+                                    selectionMode = false
+                                    selectedIndices = emptySet()
+                                }
+                            }
+                        )
+                    }
+                }
             }
         }
+
+        // Collapsible offset adjustment bar
+        AnimatedVisibility(
+            visible = showOffsetBar && displayedDocument?.synchronized == true,
+            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(160)) + shrinkVertically(tween(200))
+        ) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                OffsetChip("-500") {
+                    offsetMs = (offsetMs - 500L).coerceIn(-10_000L, 10_000L)
+                    repository.setOffsetMs(song, offsetMs)
+                }
+                OffsetChip("-250") {
+                    offsetMs = (offsetMs - 250L).coerceIn(-10_000L, 10_000L)
+                    repository.setOffsetMs(song, offsetMs)
+                }
+                Box(
+                    Modifier.clip(CircleShape)
+                        .background(if (offsetMs != 0L) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f))
+                        .clickable {
+                            offsetMs = 0L
+                            repository.setOffsetMs(song, 0L)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = formatOffset(offsetMs),
+                        color = if (offsetMs != 0L) accent else Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                OffsetChip("+250") {
+                    offsetMs = (offsetMs + 250L).coerceIn(-10_000L, 10_000L)
+                    repository.setOffsetMs(song, offsetMs)
+                }
+                OffsetChip("+500") {
+                    offsetMs = (offsetMs + 500L).coerceIn(-10_000L, 10_000L)
+                    repository.setOffsetMs(song, offsetMs)
+                }
+            }
+        }
+
         if (!loading && originalLanguage != null && translationLanguage != null) {
             LyricsLanguageSelector(
                 original = originalLanguage,
                 alternate = translationLanguage,
                 selected = displayedDocument?.language ?: originalLanguage,
                 accent = accent,
-                modifier = Modifier.padding(start = 24.dp, bottom = 4.dp)
+                modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 4.dp)
             ) { language ->
                 selectedLanguage = language
                 repository.setPreferredLanguage(song, language)
                 follow = true
             }
         }
+
         if (loading) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = accent, modifier = Modifier.size(30.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = accent, modifier = Modifier.size(30.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text("Buscando letras sincronizadas…", color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp)
+                }
             }
         } else if (displayedDocument == null) {
-            Column(Modifier.weight(1f).fillMaxWidth().padding(28.dp), verticalArrangement = Arrangement.Center) {
-                Text("Esta canción no tiene letras disponibles", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Text(error ?: "Puedes elegir un archivo LRC, TTML, SRT o de texto.", color = Color.White.copy(alpha = 0.55f), fontSize = 15.sp)
-                if (!song.isOnline) TextButton(onClick = { onlineSearch = true }) { Text("Buscar letras en Internet", color = accent) }
-                TextButton(onClick = { pickerSong = song; picker.launch(arrayOf("*/*")) }) { Text("Elegir archivo", color = accent) }
+            Column(
+                Modifier.weight(1f).fillMaxWidth().padding(28.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    "Esta canción no tiene letras disponibles",
+                    color = Color.White,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    error ?: "Busca automáticamente en LRCLIB, KuGou, SimpMusic o Lyrics.ovh, o elige un archivo local.",
+                    color = Color.White.copy(alpha = 0.58f),
+                    fontSize = 14.sp
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = { providerSheetOpen = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                    shape = CircleShape
+                ) {
+                    Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Buscar en proveedores online", fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = { pickerSong = song; picker.launch(arrayOf("*/*")) }) {
+                    Icon(Icons.Rounded.FolderOpen, null, tint = accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Elegir archivo", color = accent)
+                }
             }
         } else {
             val lyrics = displayedDocument
             LazyColumn(
                 state = list,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 140.dp)
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 140.dp)
             ) {
                 itemsIndexed(lyrics.lines, key = { index, _ -> index }) { index, line ->
                     AnimatedVisibility(
-                        visible = activeBreak?.nextLineIndex == index,
+                        visible = !selectionMode && activeBreak?.nextLineIndex == index,
                         enter = fadeIn(tween(600)) + expandVertically(tween(550)),
                         exit = fadeOut(tween(600)) + shrinkVertically(tween(550))
                     ) {
-                        // Keep the outgoing content alive during its fade-out.
                         lyrics.instrumentalBreaks.firstOrNull { it.nextLineIndex == index }?.let { pause ->
-                            InstrumentalDots(pause, clock, accent)
+                            InstrumentalDots(pause, effectiveClock, accent)
                         }
                     }
-                    LyricLineText(
-                        line = line,
-                        active = index == activeIndex,
-                        past = activeIndex > index,
-                        clock = clock,
-                        isPlaying = isPlaying,
-                        accent = accent,
-                        onClick = {
-                            line.startMs?.let { follow = true; onSeek(it) }
+                    val isSelected = index in selectedIndices
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .then(
+                                if (selectionMode && isSelected) {
+                                    Modifier.clip(RoundedCornerShape(14.dp))
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .padding(horizontal = 10.dp)
+                                } else Modifier
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (selectionMode) {
+                            Box(
+                                Modifier.padding(end = 12.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) accent else Color.White.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(Icons.Rounded.Check, null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                                }
+                            }
                         }
-                    )
+                        Box(Modifier.weight(1f)) {
+                            LyricLineText(
+                                line = line,
+                                active = !selectionMode && index == activeIndex,
+                                past = !selectionMode && activeIndex > index,
+                                selectionMode = selectionMode,
+                                isSelected = isSelected,
+                                clock = effectiveClock,
+                                isPlaying = isPlaying,
+                                accent = accent,
+                                onClick = {
+                                    if (selectionMode) {
+                                        selectedIndices = if (index in selectedIndices) {
+                                            selectedIndices - index
+                                        } else if (selectedIndices.size < 5) {
+                                            selectedIndices + index
+                                        } else selectedIndices
+                                    } else {
+                                        line.startMs?.let {
+                                            follow = true
+                                            onSeek((it - offsetMs).coerceAtLeast(0L))
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
-            if (!follow && lyrics.synchronized) {
+            if (!follow && lyrics.synchronized && !selectionMode) {
                 TextButton(onClick = { follow = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                     Text("Seguir la canción", color = accent)
                 }
             }
-            if (error != null) Text(error!!, color = accent, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 24.dp))
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).clickable(onClickLabel = "Volver al reproductor", onClick = onClose).padding(vertical = 8.dp)) {
-                Text(song.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song.artist, color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (error != null) {
+                Text(error!!, color = accent, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 24.dp))
             }
-            IconButton(onClick = onPrevious) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = Color.White) }
-            IconButton(onClick = onPlayPause) { Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (isPlaying) "Pausar" else "Reproducir", tint = Color.White) }
-            IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, "Siguiente", tint = Color.White) }
+        }
+
+        // Bottom bar: Share action in selection mode, or mini playback controls
+        AnimatedVisibility(visible = selectionMode && displayedDocument != null) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextButton(onClick = {
+                    selectionMode = false
+                    selectedIndices = emptySet()
+                }) {
+                    Text("Cancelar", color = Color.White.copy(alpha = 0.75f))
+                }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    enabled = selectedIndices.isNotEmpty() && !sharingCard,
+                    onClick = {
+                        val picked = selectedIndices.sorted().mapNotNull { displayedDocument?.lines?.getOrNull(it)?.text }
+                        scope.launch {
+                            sharingCard = true
+                            try {
+                                LyricsShareCard.share(context, song, picked, accent.toArgb())
+                                selectionMode = false
+                                selectedIndices = emptySet()
+                            } catch (_: Exception) {
+                                error = "No se pudo generar la tarjeta de letra"
+                            } finally {
+                                sharingCard = false
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                    shape = CircleShape
+                ) {
+                    if (sharingCard) {
+                        CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Compartir tarjeta (${selectedIndices.size})", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            }
+        }
+
+        if (!selectionMode) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).clickable(onClickLabel = "Volver al reproductor", onClick = onClose).padding(vertical = 8.dp)) {
+                    Text(song.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.artist, color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = onPrevious) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = Color.White) }
+                IconButton(onClick = onPlayPause) {
+                    Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (isPlaying) "Pausar" else "Reproducir", tint = Color.White)
+                }
+                IconButton(onClick = onNext) { Icon(Icons.Rounded.SkipNext, "Siguiente", tint = Color.White) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OffsetChip(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private fun formatOffset(offsetMs: Long): String {
+    val sign = if (offsetMs >= 0L) "+" else "-"
+    return "$sign${abs(offsetMs)} ms"
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LyricsProviderSearchSheet(
+    song: Song,
+    repository: LyricsRepository,
+    accent: Color,
+    onDismiss: () -> Unit,
+    onApplied: (LyricsDocument) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember(song.mediaUri) {
+        mutableStateOf(
+            listOf(OnlineLyricsProviders.cleanTitle(song.title), OnlineLyricsProviders.cleanArtist(song.artist))
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+        )
+    }
+    var results by remember(song.mediaUri) { mutableStateOf<List<OnlineLyricsResult>>(emptyList()) }
+    var searching by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun runSearch(override: String?) {
+        scope.launch {
+            searching = true
+            errorMsg = null
+            try {
+                val found = repository.searchOnlineProviders(song, override)
+                results = found
+                if (found.isEmpty()) errorMsg = "Sin resultados en LRCLIB, KuGou, SimpMusic ni Lyrics.ovh."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                errorMsg = "Error al consultar proveedores de letras."
+            } finally {
+                searching = false
+            }
+        }
+    }
+
+    LaunchedEffect(song.mediaUri) { runSearch(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = LocalOverlaySurface.current,
+        contentColor = Color.White
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+            Text("Proveedores de letras", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "LRCLIB · SimpMusic · KuGou · Lyrics.ovh",
+                color = Color.White.copy(alpha = 0.55f),
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                placeholder = { Text("Título o artista", color = Color.White.copy(alpha = 0.4f)) },
+                trailingIcon = {
+                    IconButton(onClick = {
+                        keyboard?.hide()
+                        runSearch(query.takeIf { it.trim().length >= 2 })
+                    }) {
+                        Icon(Icons.Rounded.Search, "Buscar", tint = accent)
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    keyboard?.hide()
+                    runSearch(query.takeIf { it.trim().length >= 2 })
+                }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = accent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    cursorColor = accent
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(14.dp))
+            if (searching) {
+                Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = accent, modifier = Modifier.size(28.dp))
+                }
+            } else if (results.isEmpty()) {
+                Box(Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) {
+                    Text(errorMsg ?: "Sin resultados", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(results, key = { "${it.provider}:${it.id}" }) { item ->
+                        Surface(
+                            onClick = {
+                                scope.launch {
+                                    try {
+                                        val doc = repository.saveOnline(song, item.lyrics, item.provider)
+                                        onApplied(doc)
+                                    } catch (_: Exception) {
+                                        errorMsg = "No se pudo guardar esta letra."
+                                    }
+                                }
+                            },
+                            color = Color.White.copy(alpha = 0.06f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        Modifier.clip(CircleShape)
+                                            .background(accent.copy(alpha = 0.18f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(item.provider, color = accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Box(
+                                        Modifier.clip(CircleShape)
+                                            .background(if (item.synced) Color(0xFF4CAF50).copy(alpha = 0.2f) else Color.White.copy(alpha = 0.1f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            if (item.synced) "Sincronizada" else "Plana",
+                                            color = if (item.synced) Color(0xFFA5D6A7) else Color.White.copy(alpha = 0.7f),
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    if (item.durationMs > 0L) {
+                                        val sec = item.durationMs / 1000L
+                                        Text(
+                                            "%d:%02d".format(sec / 60, sec % 60),
+                                            color = Color.White.copy(alpha = 0.5f),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    item.title.ifBlank { song.title },
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    listOf(item.artist, item.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { song.artist },
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -313,6 +853,8 @@ private fun LyricLineText(
     line: LyricLine,
     active: Boolean,
     past: Boolean,
+    selectionMode: Boolean,
+    isSelected: Boolean,
     clock: State<Long>,
     isPlaying: Boolean,
     accent: Color,
@@ -321,8 +863,6 @@ private fun LyricLineText(
     var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
     val measurer = rememberTextMeasurer(cacheSize = 8)
     val density = LocalDensity.current
-    // Keep the full paragraph's shaping and wrapping, but paint only the held
-    // segment. Shadows belong to its glyph span, never a rectangular clip.
     val glowMasks = remember(line, active, layout?.size, layout?.layoutInput?.constraints, measurer, density, accent) {
         val original = layout
         if (!active || original == null) emptyList() else line.segments.mapNotNull { segment ->
@@ -330,10 +870,14 @@ private fun LyricLineText(
             val text = buildAnnotatedString {
                 append(line.text)
                 addStyle(SpanStyle(color = Color.Transparent), 0, length)
-                addStyle(SpanStyle(
-                    color = Color.White.copy(alpha = 0.20f),
-                    shadow = Shadow(accent.copy(alpha = 0.45f), Offset.Zero, with(density) { 5.dp.toPx() })
-                ), range.first, range.last + 1)
+                addStyle(
+                    SpanStyle(
+                        color = Color.White.copy(alpha = 0.20f),
+                        shadow = Shadow(accent.copy(alpha = 0.45f), Offset.Zero, with(density) { 5.dp.toPx() })
+                    ),
+                    range.first,
+                    range.last + 1
+                )
             }
             segment to measurer.measure(
                 text = text,
@@ -344,19 +888,27 @@ private fun LyricLineText(
         }
     }
     val baseColor by animateColorAsState(
-        when { active && line.segments.isEmpty() -> Color.White; active -> Color.White.copy(alpha = 0.30f); past -> Color.White.copy(alpha = 0.42f); else -> Color.White.copy(alpha = 0.25f) },
-        tween(250), label = "lyricLineColor"
+        when {
+            selectionMode && isSelected -> Color.White
+            selectionMode -> Color.White.copy(alpha = 0.58f)
+            active && line.segments.isEmpty() -> Color.White
+            active -> Color.White.copy(alpha = 0.30f)
+            past -> Color.White.copy(alpha = 0.42f)
+            else -> Color.White.copy(alpha = 0.25f)
+        },
+        tween(250),
+        label = "lyricLineColor"
     )
     Text(
         text = line.text,
         color = baseColor,
-        fontSize = 28.sp,
-        lineHeight = 38.sp,
+        fontSize = if (selectionMode) 22.sp else 28.sp,
+        lineHeight = if (selectionMode) 30.sp else 38.sp,
         fontWeight = FontWeight.Bold,
         onTextLayout = { layout = it },
         modifier = Modifier.fillMaxWidth()
-            .clickable(enabled = line.startMs != null, onClick = onClick)
-            .padding(vertical = 20.dp)
+            .clickable(enabled = selectionMode || line.startMs != null, onClick = onClick)
+            .padding(vertical = if (selectionMode) 12.dp else 20.dp)
             .drawWithContent {
                 drawContent()
                 val measured = layout
@@ -382,8 +934,6 @@ private fun LyricLineText(
                     if (isPlaying) glowMasks.forEach { (segment, mask) ->
                         val strength = LyricEffects.heldGlow(segment, time)
                         if (strength > 0) {
-                            // Do not override color or shadow here: that would
-                            // recolor the transparent spans and light the whole line.
                             drawText(mask, alpha = strength)
                         }
                     }

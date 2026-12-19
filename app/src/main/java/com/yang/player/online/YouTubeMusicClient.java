@@ -9,6 +9,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.zip.GZIPInputStream;
 
 /** Client for YouTube Music InnerTube API (used for personal playlists & home recommendations). */
 final class YouTubeMusicClient {
@@ -40,10 +41,15 @@ final class YouTubeMusicClient {
     private static JSONObject makeContext() throws Exception {
         JSONObject ctx = new JSONObject();
         JSONObject client = new JSONObject();
+        Locale locale = Locale.getDefault();
+        String lang = locale.getLanguage();
+        if (lang == null || lang.trim().isEmpty()) lang = "es";
+        String country = locale.getCountry();
+        country = (country != null && country.length() == 2) ? country.toUpperCase(Locale.ROOT) : "US";
         client.put("clientName", "WEB_REMIX");
-        client.put("clientVersion", "1.20240101.01.00");
-        client.put("hl", "es");
-        client.put("gl", "ES");
+        client.put("clientVersion", "1.20250301.01.00");
+        client.put("hl", lang);
+        client.put("gl", country);
         ctx.put("client", client);
         return ctx;
     }
@@ -62,7 +68,7 @@ final class YouTubeMusicClient {
         conn.setRequestProperty("X-Origin", "https://music.youtube.com");
         conn.setRequestProperty("Origin", "https://music.youtube.com");
         conn.setRequestProperty("Referer", "https://music.youtube.com/");
-        conn.setRequestProperty("Accept-Encoding", "identity");
+        conn.setRequestProperty("Accept-Encoding", "gzip");
 
         boolean auth = cookie!=null&&!cookie.isEmpty();
         if (auth) {
@@ -92,7 +98,12 @@ final class YouTubeMusicClient {
     private static JSONObject readResponse(HttpURLConnection connection)throws Exception{
         try{int code=connection.getResponseCode();
             if(code>=400)throw new IOException("YouTube respondió HTTP "+code+". No se pudo cargar la cuenta.");
-            ByteArrayOutputStream buffer=new ByteArrayOutputStream();try(InputStream input=connection.getInputStream()){byte[] bytes=new byte[8192];int n;while((n=input.read(bytes))!=-1){if(buffer.size()+n>8*1024*1024)throw new IOException("La respuesta de YouTube es demasiado grande.");buffer.write(bytes,0,n);}}
+            ByteArrayOutputStream buffer=new ByteArrayOutputStream();
+            InputStream raw=connection.getInputStream();
+            try(InputStream input="gzip".equalsIgnoreCase(connection.getContentEncoding())?new GZIPInputStream(raw):raw){
+                byte[] bytes=new byte[8192];int n;
+                while((n=input.read(bytes))!=-1){if(buffer.size()+n>8*1024*1024)throw new IOException("La respuesta de YouTube es demasiado grande.");buffer.write(bytes,0,n);}
+            }
             JSONObject json=new JSONObject(buffer.toString(StandardCharsets.UTF_8.name()));
             if(json.has("error"))throw new IOException("YouTube no pudo completar la consulta ("+json.getJSONObject("error").optString("status","error")+").");
             return json;
@@ -113,6 +124,12 @@ final class YouTubeMusicClient {
         JSONObject image=header.optJSONObject("accountPhoto");JSONArray thumbnails=image==null?null:image.optJSONArray("thumbnails");if(thumbnails!=null&&thumbnails.length()>0)photo=thumbnails.getJSONObject(thumbnails.length()-1).optString("url");
         if(name.trim().isEmpty())throw new IOException("El perfil no tiene un nombre disponible.");
         return new JSONObject().put("name",name).put("handle",handle).put("photo",photo);
+    }
+    static void setLikeStatus(Context c, String videoId, boolean liked) throws Exception {
+        if (!YouTubeAuth.isLoggedIn(c) || videoId == null || !videoId.matches("[A-Za-z0-9_-]{11}")) return;
+        JSONObject target = new JSONObject().put("videoId", videoId);
+        JSONObject body = new JSONObject().put("context", makeContext()).put("target", target);
+        fetchJson(c, liked ? "like/like" : "like/removelike", body);
     }
     private static JSONObject findAccountHeader(Object node){
         if(node instanceof JSONObject){JSONObject object=(JSONObject)node;JSONObject header=object.optJSONObject("activeAccountHeaderRenderer");if(header!=null)return header;for(Iterator<String> keys=object.keys();keys.hasNext();){JSONObject found=findAccountHeader(object.opt(keys.next()));if(found!=null)return found;}}

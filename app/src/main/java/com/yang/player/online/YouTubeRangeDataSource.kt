@@ -130,7 +130,7 @@ internal class YouTubeRangeDataSource(private val upstream: DataSource) : DataSo
     }
 
     companion object {
-        private const val CHUNK_BYTES = 1_536L * 1024L
+        private const val CHUNK_BYTES = 512L * 1024L
         private const val MAX_RANGE_RETRIES = 3
         private val RETRY_BACKOFF_MS = longArrayOf(150L, 350L, 700L)
     }

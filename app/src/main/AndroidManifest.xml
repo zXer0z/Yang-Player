@@ -23,6 +23,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Haptic audio feedback -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <queries><package android:name="local.v60.player" /></queries>
     <application
         android:name=".YangPlayerApp"

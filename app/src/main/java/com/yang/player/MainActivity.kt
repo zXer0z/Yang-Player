@@ -304,6 +304,7 @@ private fun YangPlayerContent(
     val suggestedSongs by viewModel.suggestedSongs.collectAsState()
     val recommendedAlbums by viewModel.recommendedAlbums.collectAsState()
     val favoriteSongs by viewModel.favoriteSongs.collectAsState()
+    val allFavoriteIds by viewModel.allFavoriteIds.collectAsState()
     val allSongs by viewModel.allSongs.collectAsState()
     val albums by viewModel.albums.collectAsState()
     val collections by viewModel.collections.collectAsState()
@@ -464,7 +465,13 @@ private fun YangPlayerContent(
                                 viewModel.online.openPlaylist(playlist)
                                 viewModel.selectTab(NavigationTab.CANCIONES)
                             },
-                            onFeedback = viewModel::dismissYouTubeRecommendation
+                            onFeedback = viewModel::dismissYouTubeRecommendation,
+                            currentSongId = playerState.currentSong?.id,
+                            isPlaying = playerState.isPlaying,
+                            onPlayToggle = { song ->
+                                if (playerState.currentSong?.id == song.id) viewModel.togglePlayPause()
+                                else viewModel.playYouTubeSearchSong(song)
+                            }
                         )
                     } else {
                     val playlists by viewModel.homePlaylists.collectAsState()
@@ -515,9 +522,9 @@ private fun YangPlayerContent(
                         onPlaylistSong = viewModel::playOnlineSong, onNext = viewModel::playNext,
                         onQueue = viewModel::addToQueue, onFavorite = viewModel::toggleFavorite,
                         onDownload = viewModel::openYouTubeDownload,
-                        onAudioSettings = { viewModel.selectTab(NavigationTab.HI_FI) },
                         playbackError = playerState.playbackError.takeIf { playerState.currentSong?.isOnline == true },
-                        onRetryPlayback = viewModel::retryPlayback
+                        onRetryPlayback = viewModel::retryPlayback,
+                        bottomPadding = dockHeight + 12.dp
                     ) else SongsLibraryScreen(
                         onAudioSettings = { viewModel.selectTab(NavigationTab.HI_FI) },
                         requestSearchFocus = requestSearchFocus,
@@ -636,7 +643,7 @@ private fun YangPlayerContent(
                 loadRelatedVideos = viewModel.online::relatedVideos,
                 onPlaySuggestedVideo = viewModel::playSuggestedVideo,
                 onYouTubeDownload = viewModel::openYouTubeDownload,
-                isFavorite = favoriteSongs.any { it.id == playerState.currentSong?.id },
+                isFavorite = playerState.currentSong?.id in allFavoriteIds,
                 isShuffle = playerState.isShuffle,
                 repeatMode = playerState.repeatMode,
                 onShuffle = viewModel::toggleShuffle,
