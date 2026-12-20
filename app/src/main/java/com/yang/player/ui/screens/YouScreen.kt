@@ -59,6 +59,9 @@ fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () 
     val player by viewModel.playerState.collectAsState()
     val destination by viewModel.libraryDestination.collectAsState()
     val accent = LocalArtworkAccent.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val smartCache by com.yang.player.online.SmartYouTubeCache.state.collectAsState()
+    LaunchedEffect(Unit) { com.yang.player.online.SmartYouTubeCache.refreshStats(context) }
     var page by rememberSaveable { mutableStateOf(destination?.page.orEmpty()) }
     var options by remember { mutableStateOf<Song?>(null) }
     LaunchedEffect(destination) {
@@ -188,6 +191,69 @@ fun YouScreen(viewModel: PlayerViewModel, bottomContentPadding: Dp, onSongs: () 
                                     uncheckedBorderColor = Color.White.copy(alpha = 0.18f)
                                 )
                             )
+                        }
+                        val cacheSubtitle = when {
+                            smartCache.syncing && smartCache.status.isNotBlank() -> smartCache.status
+                            smartCache.enabled -> {
+                                val mb = String.format(java.util.Locale.US, "%.1f MB", smartCache.cachedBytes / (1024f * 1024f))
+                                "${smartCache.cachedSongs} pistas · $mb · Solo Wi-Fi"
+                            }
+                            else -> "Guarda favoritas y más escuchadas de YouTube"
+                        }
+                        YouActionRow(
+                            icon = Icons.Rounded.OfflinePin,
+                            title = "Caché offline inteligente",
+                            subtitle = cacheSubtitle,
+                            modifier = Modifier.toggleable(
+                                value = smartCache.enabled,
+                                role = Role.Switch,
+                                onValueChange = { com.yang.player.online.SmartYouTubeCache.setEnabled(context, it) }
+                            )
+                        ) {
+                            Switch(
+                                checked = smartCache.enabled,
+                                onCheckedChange = null,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = accent.copy(alpha = 0.85f),
+                                    uncheckedThumbColor = Color.White.copy(alpha = 0.6f),
+                                    uncheckedTrackColor = Color.White.copy(alpha = 0.10f),
+                                    uncheckedBorderColor = Color.White.copy(alpha = 0.18f)
+                                )
+                            )
+                        }
+                        if (smartCache.enabled || smartCache.cachedBytes > 0L) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    enabled = !smartCache.syncing,
+                                    onClick = { com.yang.player.online.SmartYouTubeCache.scheduleSync(context, delayMs = 0L, force = true) }
+                                ) {
+                                    Text(
+                                        if (smartCache.syncing) "Sincronizando…" else "Sincronizar ahora",
+                                        color = accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (smartCache.cachedBytes > 0L) {
+                                    TextButton(
+                                        enabled = !smartCache.syncing,
+                                        onClick = { com.yang.player.online.SmartYouTubeCache.clear(context) }
+                                    ) {
+                                        Text(
+                                            "Limpiar caché",
+                                            color = Color.White.copy(alpha = 0.55f),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     YouSection("Personalización")

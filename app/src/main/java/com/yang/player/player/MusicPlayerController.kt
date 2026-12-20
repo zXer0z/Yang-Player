@@ -521,6 +521,34 @@ class MusicPlayerController(private val context: Context) {
         mediaController?.moveMediaItem(from, to)
     }
 
+    fun applyUpcomingOrder(reordered: List<Song>) {
+        val current = _playerState.value
+        val currentIndex = current.currentIndex
+        if (reordered.size != current.queue.size || currentIndex !in current.queue.indices) return
+        for (i in 0..currentIndex) {
+            if (reordered[i].id != current.queue[i].id || reordered[i].mediaUri != current.queue[i].mediaUri) {
+                return
+            }
+        }
+        val working = current.queue.toMutableList()
+        for (targetIdx in (currentIndex + 1)..reordered.lastIndex) {
+            val wanted = reordered[targetIdx]
+            var foundIdx = -1
+            for (j in targetIdx..working.lastIndex) {
+                if (working[j].id == wanted.id && working[j].mediaUri == wanted.mediaUri) {
+                    foundIdx = j
+                    break
+                }
+            }
+            if (foundIdx > targetIdx) {
+                val moved = working.removeAt(foundIdx)
+                working.add(targetIdx, moved)
+                moveQueueItem(foundIdx, targetIdx)
+            }
+        }
+        prefetchUpcoming(_playerState.value.queue, _playerState.value.currentIndex)
+    }
+
     private fun startProgressTracking() {
         if (progressPollingJob?.isActive == true) return
         progressPollingJob = scope.launch {

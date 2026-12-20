@@ -46,6 +46,7 @@ import com.yang.player.ui.theme.LocalArtworkAccent
 import com.yang.player.ui.theme.BackgroundDark
 import com.yang.player.ui.theme.MiniPlayerBorder
 import com.yang.player.ui.theme.MiniPlayerGlass
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun PlayerDock(
@@ -64,6 +65,8 @@ fun PlayerDock(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     showDownloads: Boolean = false,
+    playbackProgress: StateFlow<Float>? = null,
+    onPrevious: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val glassTint = when (themeMode) {
@@ -98,6 +101,8 @@ fun PlayerDock(
                         currentSong, isPlaying, onOpenPlayer, onPlayPause, onNext,
                         backdropLayer, backdropOrigin, compact = compact,
                         glassTint = glassTint, borderTint = borderTint,
+                        playbackProgress = playbackProgress,
+                        onPreviousClick = onPrevious,
                         modifier = Modifier.weight(1f), outerPadding = false
                     )
                 }

@@ -1,12 +1,18 @@
 package com.yang.player.ui.components
 
+import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -71,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
@@ -85,17 +92,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -140,6 +155,18 @@ fun LyricsPane(
     onNext: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val targetWindow = (view.parent as? DialogWindowProvider)?.window
+            ?: (context as? Activity)?.window
+        val previousKeepScreenOn = view.keepScreenOn
+        view.keepScreenOn = true
+        targetWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            view.keepScreenOn = previousKeepScreenOn
+            targetWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
     val repository = remember { LyricsRepository(context) }
     val completionRepository = remember { com.yang.player.data.OnlineMetadata.get(context) }
     val completionRevision by completionRepository.changes.collectAsState()
@@ -476,10 +503,25 @@ fun LyricsPane(
             }
         } else {
             val lyrics = displayedDocument
+            val edgeFadeBrush = remember {
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.09f to Color.Black,
+                    0.88f to Color.Black,
+                    1f to Color.Transparent
+                )
+            }
             LazyColumn(
                 state = list,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 140.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(brush = edgeFadeBrush, blendMode = BlendMode.DstIn)
+                    },
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 36.dp, bottom = 150.dp)
             ) {
                 itemsIndexed(lyrics.lines, key = { index, _ -> index }) { index, line ->
                     AnimatedVisibility(
@@ -521,6 +563,9 @@ fun LyricsPane(
                                 line = line,
                                 active = !selectionMode && index == activeIndex,
                                 past = !selectionMode && activeIndex > index,
+                                distance = if (activeIndex < 0 || !lyrics.synchronized) 0 else abs(index - activeIndex),
+                                isScrolling = dragging || !follow,
+                                isSynchronized = lyrics.synchronized,
                                 selectionMode = selectionMode,
                                 isSelected = isSelected,
                                 clock = effectiveClock,
@@ -853,6 +898,9 @@ private fun LyricLineText(
     line: LyricLine,
     active: Boolean,
     past: Boolean,
+    distance: Int,
+    isScrolling: Boolean,
+    isSynchronized: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
     clock: State<Long>,
@@ -863,6 +911,28 @@ private fun LyricLineText(
     var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
     val measurer = rememberTextMeasurer(cacheSize = 8)
     val density = LocalDensity.current
+    val targetScale = when {
+        selectionMode -> 1f
+        active -> 1.045f
+        !isSynchronized -> 1f
+        else -> 0.955f
+    }
+    val lineScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 300f),
+        label = "lyricLineScale"
+    )
+    val targetBlur = when {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> 0.dp
+        selectionMode || isScrolling || !isSynchronized || active -> 0.dp
+        distance == 1 -> 1.2.dp
+        else -> 2.2.dp
+    }
+    val lineBlur by animateDpAsState(
+        targetValue = targetBlur,
+        animationSpec = tween(260),
+        label = "lyricLineBlur"
+    )
     val glowMasks = remember(line, active, layout?.size, layout?.layoutInput?.constraints, measurer, density, accent) {
         val original = layout
         if (!active || original == null) emptyList() else line.segments.mapNotNull { segment ->
@@ -893,22 +963,35 @@ private fun LyricLineText(
             selectionMode -> Color.White.copy(alpha = 0.58f)
             active && line.segments.isEmpty() -> Color.White
             active -> Color.White.copy(alpha = 0.30f)
-            past -> Color.White.copy(alpha = 0.42f)
-            else -> Color.White.copy(alpha = 0.25f)
+            past -> Color.White.copy(alpha = 0.44f)
+            else -> Color.White.copy(alpha = 0.28f)
         },
         tween(250),
         label = "lyricLineColor"
     )
+    val textStyle = androidx.compose.ui.text.TextStyle(
+        shadow = if (!selectionMode && active && line.segments.isEmpty()) {
+            Shadow(accent.copy(alpha = 0.38f), Offset.Zero, blurRadius = with(density) { 8.dp.toPx() })
+        } else null
+    )
     Text(
         text = line.text,
         color = baseColor,
+        style = textStyle,
         fontSize = if (selectionMode) 22.sp else 28.sp,
         lineHeight = if (selectionMode) 30.sp else 38.sp,
         fontWeight = FontWeight.Bold,
         onTextLayout = { layout = it },
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = lineScale
+                scaleY = lineScale
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            }
+            .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lineBlur > 0.1.dp) Modifier.blur(lineBlur) else Modifier)
             .clickable(enabled = selectionMode || line.startMs != null, onClick = onClick)
-            .padding(vertical = if (selectionMode) 12.dp else 20.dp)
+            .padding(vertical = if (selectionMode) 12.dp else 18.dp)
             .drawWithContent {
                 drawContent()
                 val measured = layout

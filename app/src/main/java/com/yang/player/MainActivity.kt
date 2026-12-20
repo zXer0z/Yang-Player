@@ -29,12 +29,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -47,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -146,6 +149,8 @@ class MainActivity : ComponentActivity() {
         )
         enableEdgeToEdge()
         checkPermissions()
+        com.yang.player.online.OnlinePlayback.warmUp()
+        com.yang.player.online.SmartYouTubeCache.scheduleSync(applicationContext)
 
         setContent {
             YangPlayerTheme {
@@ -346,6 +351,7 @@ private fun YangPlayerContent(
     var compactDock by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     var dockHeight by remember { mutableStateOf(172.dp) }
+    var playerExpandFraction by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var requestSearchFocus by remember { mutableStateOf(false) }
     var revealSongId by remember { mutableStateOf<String?>(null) }
     val scrollEvents = remember {
@@ -396,8 +402,17 @@ private fun YangPlayerContent(
             .fillMaxSize()
             .background(effectiveBackground)
     ) {
-        // Main Screen Area based on selected bottom tab
+        // Main Screen Area based on selected bottom tab (scales smoothly back when FullPlayer opens)
         Box(modifier = Modifier.fillMaxSize()
+            .graphicsLayer {
+                if (playerExpandFraction > 0.001f) {
+                    val s = androidx.compose.ui.util.lerp(1f, 0.94f, playerExpandFraction)
+                    scaleX = s
+                    scaleY = s
+                    shape = RoundedCornerShape((22f * playerExpandFraction).dp)
+                    clip = true
+                }
+            }
             .background(effectiveBackground)
             .onGloballyPositioned { backdropOrigin = it.positionInRoot() }
             .drawWithContent {
@@ -588,6 +603,8 @@ private fun YangPlayerContent(
             themeMode = appearanceConfig.themeMode,
             ambientColor = artworkPalette.midColor,
             showDownloads = isYouTube,
+            playbackProgress = viewModel.playbackProgress,
+            onPrevious = { viewModel.previous() },
             backdropLayer = if (useDockBlur) backdropLayer else null,
             backdropOrigin = backdropOrigin,
             onTabSelected = { compactDock = false; viewModel.consumeLibraryDestination(); viewModel.selectTab(it) },
@@ -611,11 +628,21 @@ private fun YangPlayerContent(
         val nextSong = playerState.queue.getOrNull(playerState.nextIndex)
         val previousSong = playerState.queue.getOrNull(playerState.previousIndex)
 
-        // Full Screen Player Modal (Expands on MiniPlayer click)
-        // High frequency progress flows are collected ONLY inside the modal's progress component
-        if (isFullPlayerVisible) {
+        if (playerExpandFraction > 0.001f) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f * playerExpandFraction))
+            )
+        }
+
+        // Unified In-Place Full Player Surface (springs seamlessly from MiniPlayer)
+        // High frequency progress flows are collected ONLY inside the progress component
+        if (isFullPlayerVisible || playerExpandFraction > 0.001f) {
             FullPlayerModal(
                 palette = playingPalette,
+                visible = isFullPlayerVisible,
+                onExpandFractionChanged = { playerExpandFraction = it },
                 song = playerState.currentSong,
                 queue = playerState.queue,
                 currentIndex = playerState.currentIndex,
@@ -658,6 +685,7 @@ private fun YangPlayerContent(
                 onSeek = { pos -> viewModel.seekTo(pos) },
                 onQueueSelect = { index -> viewModel.selectQueueItem(index) },
                 onQueueMove = { from, to -> viewModel.moveQueueItem(from, to) },
+                onHarmonicSort = { viewModel.sortQueueHarmonically() },
                 onToggleFavorite = { song -> viewModel.toggleFavorite(song) },
                 onPlayNext = { song -> viewModel.playNext(song) },
                 onAddToQueue = { song -> viewModel.addToQueue(song) },

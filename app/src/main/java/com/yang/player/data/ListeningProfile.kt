@@ -61,5 +61,7 @@ data class TrackListeningStats(
 
 data class ListeningProfile(
     val tracks: Map<String, TrackListeningStats> = emptyMap(),
-    val favoriteIds: Set<String> = emptySet()
+    val favoriteIds: Set<String> = emptySet(),
+    val hourlyMs: List<Long> = List(24) { 0L },
+    val monthlyMs: Map<String, Long> = emptyMap()
 )

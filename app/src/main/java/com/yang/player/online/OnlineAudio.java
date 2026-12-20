@@ -18,6 +18,8 @@ final class OnlineAudio {
     private static boolean initialized;
     private static final Map<String,Resolved> streams=new ConcurrentHashMap<>();
     private static final Map<String,Set<String>> failedItags=new ConcurrentHashMap<>();
+    private static final Set<String> bypassFastPath=ConcurrentHashMap.newKeySet();
+    private static final java.util.concurrent.atomic.AtomicBoolean warmed=new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final Map<String,InfoEntry> infoCache=new ConcurrentHashMap<>();
     private static volatile String preferredClient=null;
     private static final class InfoEntry {
@@ -59,12 +61,36 @@ final class OnlineAudio {
         initialized=true;
     }}
     static String id(Uri uri)throws IOException{String id=uri.getLastPathSegment();if(!isOnline(uri)||id==null||!id.matches("[A-Za-z0-9_-]{11}"))throw new IOException("Enlace de YouTube no válido.");return id;}
-    static void invalidate(Uri uri)throws IOException{String key=id(uri);streams.remove(key);infoCache.remove(key);failedItags.remove(key);}
+    static void markFastPathFailed(Uri uri)throws IOException{
+        String key=id(uri);
+        if(bypassFastPath.size()>200)bypassFastPath.clear();
+        bypassFastPath.add(key);
+    }
+    static void warmUpAsync(){
+        if(!warmed.compareAndSet(false,true))return;
+        Thread t=new Thread(InnerTubeAudioClient::warmUp,"YangOnlineWarmup");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+    static void invalidate(Uri uri)throws IOException{
+        String key=id(uri);
+        streams.remove(key);
+        infoCache.remove(key);
+        failedItags.remove(key);
+        if(bypassFastPath.size()>200)bypassFastPath.clear();
+        bypassFastPath.add(key);
+    }
     static void invalidateFormat(Uri uri,String failedUrl)throws IOException{
         String key=id(uri);
         String itag=extractQueryParam(failedUrl,"itag");
         if(itag!=null&&!itag.isEmpty()){
-            failedItags.computeIfAbsent(key,k->ConcurrentHashMap.newKeySet()).add(itag);
+            Set<String> blocked=failedItags.computeIfAbsent(key,k->ConcurrentHashMap.newKeySet());
+            blocked.add(itag);
+            if(blocked.size()>=2){
+                if(bypassFastPath.size()>200)bypassFastPath.clear();
+                bypassFastPath.add(key);
+            }
             streams.remove(key);
         }else{
             invalidate(uri);
@@ -111,27 +137,43 @@ final class OnlineAudio {
     }
     static final class Resolved {
         final String url;
+        final String userAgent;
         final long duration;
         final long created;
         final long expiresAtElapsedMs;
         Resolved(String url,long duration){
+            this(url,UA,duration);
+        }
+        Resolved(String url,String userAgent,long duration){
             this.url=url;
+            this.userAgent=(userAgent!=null&&!userAgent.trim().isEmpty())?userAgent:UA;
             this.duration=duration;
             this.created=android.os.SystemClock.elapsedRealtime();
             this.expiresAtElapsedMs=computeExpiryElapsedMs(url,this.created,System.currentTimeMillis()/1000L);
         }
     }
     static Resolved resolve(Uri uri)throws IOException{
-        init();String key=id(uri);long now=android.os.SystemClock.elapsedRealtime();
+        String key=id(uri);long now=android.os.SystemClock.elapsedRealtime();
         Resolved cached=streams.get(key);
         if(cached!=null&&now<cached.expiresAtElapsedMs)return cached;
+        Set<String> blocked=failedItags.getOrDefault(key,Collections.emptySet());
+        if(!bypassFastPath.contains(key)){
+            long fastStart=android.os.SystemClock.elapsedRealtime();
+            InnerTubeAudioClient.Result fast=InnerTubeAudioClient.resolve(key,blocked,null);
+            if(fast!=null){
+                android.util.Log.d("V60Online","FastPath "+key+" via "+fast.getClientName()+" itag="+fast.getItag()+" in "+(android.os.SystemClock.elapsedRealtime()-fastStart)+"ms");
+                if(fast.getThumbnailUrl()!=null)rememberImage(key,fast.getThumbnailUrl());
+                return rememberStream(key,new Resolved(fast.getUrl(),fast.getUserAgent(),fast.getDurationMs()));
+            }
+        }
+        init();
         try{
             InfoEntry entry=entry(uri);
             entry.page.run();
             StreamExtractor info;
             try { info=entry.page.get(); } catch(Exception error) { infoCache.remove(key,entry);throw error; }
             if(info.getStreamType()!=StreamType.VIDEO_STREAM)throw new IOException("Por ahora el modo online admite vídeos publicados, no directos.");
-            Set<String> blocked=failedItags.getOrDefault(key,Collections.emptySet());
+            blocked=failedItags.getOrDefault(key,Collections.emptySet());
             List<AudioStream> candidates=new ArrayList<>();
             Exception audioError=null;
             List<AudioStream> audioStreams;
@@ -176,8 +218,17 @@ final class OnlineAudio {
         if(requiredItag==null||requiredItag.isEmpty()){
             throw new IOException("No se pudo recuperar el mismo formato de audio.");
         }
-        init();String key=id(uri);
+        String key=id(uri);
         streams.remove(key);
+        if(!bypassFastPath.contains(key)){
+            long fastStart=android.os.SystemClock.elapsedRealtime();
+            InnerTubeAudioClient.Result fast=InnerTubeAudioClient.resolve(key,Collections.emptySet(),requiredItag);
+            if(fast!=null){
+                android.util.Log.d("V60Online","FastPath refresh "+key+" via "+fast.getClientName()+" itag="+fast.getItag()+" in "+(android.os.SystemClock.elapsedRealtime()-fastStart)+"ms");
+                return rememberStream(key,new Resolved(fast.getUrl(),fast.getUserAgent(),fast.getDurationMs()));
+            }
+        }
+        init();
         infoCache.remove(key);
         try{
             InfoEntry entry=entry(uri);

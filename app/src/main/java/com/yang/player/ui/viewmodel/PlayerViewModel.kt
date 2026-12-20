@@ -499,6 +499,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun selectQueueItem(index: Int) = playerController.selectQueueItem(index)
     fun moveQueueItem(from: Int, to: Int) = playerController.moveQueueItem(from, to)
 
+    fun sortQueueHarmonically() {
+        val snapshot = playerState.value
+        val queue = snapshot.queue
+        val currentIndex = snapshot.currentIndex
+        if (queue.size <= currentIndex + 2 || currentIndex !in queue.indices) return
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val metaMap = queue.associateWith { song ->
+                com.yang.player.crossmix.CrossmixAnalysisRepository.readCachedTrackMeta(app, song)
+            }
+            val sorted = com.yang.player.crossmix.HarmonicQueueSorter.sortUpcomingHarmonically(
+                queue = queue,
+                currentIndex = currentIndex,
+                metaOf = { metaMap[it] }
+            )
+            withContext(Dispatchers.Main) {
+                playerController.applyUpcomingOrder(sorted)
+            }
+        }
+    }
+
     fun toggleFavorite(song: Song) {
         val wasFav = song.id in history.profile.value.favoriteIds ||
             (song.mediaUri.startsWith(ServerLibrary.SCHEME) && song.id in _cloudStarredIds.value)

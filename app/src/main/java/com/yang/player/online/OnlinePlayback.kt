@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit
 object OnlinePlayback {
     private const val DEFAULT_PREFETCH_BYTES = 384L * 1024L
 
+    fun warmUp() = OnlineAudio.warmUpAsync()
+
     @Volatile private var cache: SimpleCache? = null
     @Volatile private var videoCache: SimpleCache? = null
     private val inFlightPrefetch = ConcurrentHashMap.newKeySet<String>()
@@ -39,7 +41,7 @@ object OnlinePlayback {
     private fun cache(context: Context): SimpleCache = cache ?: synchronized(this) {
         cache ?: SimpleCache(
             context.applicationContext.cacheDir.resolve("online_audio_v4"),
-            LeastRecentlyUsedCacheEvictor(256L * 1024 * 1024),
+            LeastRecentlyUsedCacheEvictor(384L * 1024 * 1024),
             StandaloneDatabaseProvider(context.applicationContext)
         ).also {
             cache = it
@@ -54,7 +56,9 @@ object OnlinePlayback {
         context: Context,
         onResolvedUrl: ((String) -> Unit)? = null
     ): CacheDataSource.Factory {
-        val http = DefaultHttpDataSource.Factory().setUserAgent(OnlineAudio.UA)
+        // Leave factory-level userAgent unset so per-DataSpec User-Agent headers from
+        // InnerTube fast-path clients (ANDROID_VR / IOS / TVHTML5) are preserved verbatim.
+        val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000).setReadTimeoutMs(25_000)
         val ranges = DataSource.Factory { YouTubeRangeDataSource(http.createDataSource()) }
@@ -63,9 +67,20 @@ object OnlinePlayback {
             val delegate = ResolvingDataSource(ranges.createDataSource()) { spec ->
                 reportedUri = spec.uri
                 if (OnlineAudio.isOnline(spec.uri)) {
-                    val url = OnlineAudio.resolve(spec.uri).url
-                    onResolvedUrl?.invoke(url)
-                    spec.withUri(Uri.parse(url))
+                    val resolved = OnlineAudio.resolve(spec.uri)
+                    onResolvedUrl?.invoke(resolved.url)
+                    val headers = LinkedHashMap(spec.httpRequestHeaders).apply {
+                        put("User-Agent", resolved.userAgent)
+                    }
+                    spec.buildUpon()
+                        .setUri(Uri.parse(resolved.url))
+                        .setHttpRequestHeaders(headers)
+                        .build()
+                } else if ("User-Agent" !in spec.httpRequestHeaders) {
+                    val headers = LinkedHashMap(spec.httpRequestHeaders).apply {
+                        put("User-Agent", OnlineAudio.UA)
+                    }
+                    spec.buildUpon().setHttpRequestHeaders(headers).build()
                 } else {
                     spec
                 }
@@ -161,8 +176,9 @@ object OnlinePlayback {
                             if (!online || error.responseCode !in listOf(403, 410)) throw error
                             source?.close()
                             if (spec.position > 0L) {
-                                // Mid-stream seek/reopen: only refresh the exact same itag so bytes stay aligned.
+                                // Mid-stream seek/reopen: drop fast-path and refresh the exact same itag so bytes stay aligned.
                                 if (attempt >= 1 || resolvedItag == null) throw error
+                                runCatching { OnlineAudio.markFastPathFailed(spec.uri) }
                                 val refreshed = OnlineAudio.resolveSameItag(spec.uri, resolvedItag)
                                 resolvedUrl = refreshed.url
                                 resolvedItag = OnlineAudio.extractQueryParam(refreshed.url, "itag")
@@ -200,6 +216,9 @@ object OnlinePlayback {
                         } else {
                             // Never splice a different itag mid-stream into SimpleCache or the extractor.
                             val itag = resolvedItag ?: throw error
+                            if (recoverableHttp) {
+                                runCatching { OnlineAudio.markFastPathFailed(spec.uri) }
+                            }
                             val refreshed = OnlineAudio.resolveSameItag(spec.uri, itag)
                             resolvedUrl = refreshed.url
                             resolvedItag = OnlineAudio.extractQueryParam(refreshed.url, "itag")
@@ -234,7 +253,8 @@ object OnlinePlayback {
             try {
                 val diskCache = cache(app)
                 if (diskCache.getCachedBytes(cacheKey, 0L, bytes) >= bytes) return@execute
-                val source = onlineFactory(app).createDataSource()
+                var prefetchedUrl: String? = null
+                val source = onlineFactory(app) { prefetchedUrl = it }.createDataSource()
                 try {
                     CacheWriter(
                         source,
@@ -242,6 +262,10 @@ object OnlinePlayback {
                         ByteArray(16 * 1024),
                         null
                     ).cache()
+                } catch (error: HttpDataSource.InvalidResponseCodeException) {
+                    if (error.responseCode in listOf(403, 410)) {
+                        runCatching { OnlineAudio.invalidateFormat(Uri.parse(uri), prefetchedUrl) }
+                    }
                 } finally {
                     source.close()
                 }
@@ -259,5 +283,69 @@ object OnlinePlayback {
             .distinct()
             .take(2)
             .forEach { prefetch(context, it, maxBytes) }
+    }
+
+    fun isTrackCached(context: Context, uri: String): Boolean {
+        if (!uri.startsWith("yangyoutube://")) return false
+        val videoId = Uri.parse(uri).lastPathSegment?.takeIf { it.isNotBlank() } ?: return false
+        val cacheKey = "yt:$videoId"
+        return runCatching {
+            val diskCache = cache(context.applicationContext)
+            val contentLength = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                diskCache.getContentMetadata(cacheKey)
+            )
+            val cachedBytes = diskCache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE)
+            (contentLength > 0L && cachedBytes >= contentLength) || cachedBytes >= 1_500_000L
+        }.getOrDefault(false)
+    }
+
+    fun cacheFullTrack(context: Context, uri: String): Boolean {
+        if (!uri.startsWith("yangyoutube://")) return false
+        val videoId = Uri.parse(uri).lastPathSegment?.takeIf { it.isNotBlank() } ?: return false
+        val cacheKey = "yt:$videoId"
+        if (isTrackCached(context, uri)) return true
+        if (!inFlightPrefetch.add(cacheKey)) return false
+        val app = context.applicationContext
+        var resolvedUrl: String? = null
+        return try {
+            val source = onlineFactory(app) { resolvedUrl = it }.createDataSource()
+            try {
+                CacheWriter(
+                    source,
+                    DataSpec.Builder().setUri(uri).setKey(cacheKey).build(),
+                    ByteArray(32 * 1024),
+                    null
+                ).cache()
+                true
+            } catch (error: HttpDataSource.InvalidResponseCodeException) {
+                if (error.responseCode in listOf(403, 410)) {
+                    runCatching { OnlineAudio.invalidateFormat(Uri.parse(uri), resolvedUrl) }
+                }
+                false
+            } finally {
+                source.close()
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            inFlightPrefetch.remove(cacheKey)
+        }
+    }
+
+    fun cacheStats(context: Context): Pair<Int, Long> = runCatching {
+        val diskCache = cache(context.applicationContext)
+        val count = diskCache.keys.count { key ->
+            key.startsWith("yt:") && diskCache.getCachedBytes(key, 0L, Long.MAX_VALUE) >= 512L * 1024L
+        }
+        count to diskCache.cacheSpace
+    }.getOrDefault(0 to 0L)
+
+    fun clearAudioCache(context: Context) {
+        runCatching {
+            val diskCache = cache(context.applicationContext)
+            diskCache.keys.toList().forEach { key ->
+                runCatching { diskCache.removeResource(key) }
+            }
+        }
     }
 }

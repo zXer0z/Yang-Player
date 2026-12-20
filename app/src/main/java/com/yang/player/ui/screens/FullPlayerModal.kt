@@ -3,30 +3,47 @@ package com.yang.player.ui.screens
 import android.content.Context
 import android.media.AudioManager
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -66,6 +83,7 @@ import androidx.media3.common.Player
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -184,6 +202,7 @@ internal fun FullPlayerModal(
     onSeek: (Long) -> Unit,
     onQueueSelect: (Int) -> Unit = {},
     onQueueMove: (Int, Int) -> Unit = { _, _ -> },
+    onHarmonicSort: () -> Unit = {},
     onToggleFavorite: (Song) -> Unit = {},
     onPlayNext: (Song) -> Unit = {},
     onAddToQueue: (Song) -> Unit = {},
@@ -192,12 +211,16 @@ internal fun FullPlayerModal(
     onCreateCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     onAddToCloudPlaylist: ((String, List<Song>) -> Unit)? = null,
     onOpenHiFi: () -> Unit = {},
+    visible: Boolean = true,
+    onExpandFractionChanged: (Float) -> Unit = {},
 ) {
-    if (song == null) return
+    if (song == null) {
+        LaunchedEffect(Unit) { onExpandFractionChanged(0f) }
+        return
+    }
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -333,29 +356,107 @@ internal fun FullPlayerModal(
     val mediaVolume = com.yang.player.ui.components.rememberMediaVolume()
     val modalContext = LocalContext.current
     val mixingLabel by remember(modalContext) { CrossfadeStore.get(modalContext).mixingLabel }.collectAsState()
+    val expandAnim = remember { Animatable(0f) }
+    val latestOnFraction by rememberUpdatedState(onExpandFractionChanged)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RectangleShape,
-        containerColor = BackgroundDark,
-        scrimColor = Color.Black.copy(alpha = 0.30f),
-        dragHandle = null,
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            expandAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 360f)
+            )
+        } else {
+            expandAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutLinearInEasing)
+            )
+        }
+    }
+
+    LaunchedEffect(expandAnim) {
+        snapshotFlow { expandAnim.value.coerceIn(0f, 1f) }.collect { latestOnFraction(it) }
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { latestOnFraction(0f) }
+    }
+
+    BackHandler(enabled = visible) {
+        when {
+            showLyrics -> showLyrics = false
+            showQueue -> showQueue = false
+            else -> latestOnDismiss()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val f = expandAnim.value.coerceIn(0f, 1f)
+                translationY = (1f - f) * size.height
+                alpha = if (f <= 0.001f) 0f else 1f
+                shape = RoundedCornerShape(((1f - f) * 28f).dp)
+                clip = f < 0.999f
+            }
+            .background(BackgroundDark)
+            .pointerInput(showLyrics, showQueue) {
+                if (showLyrics || showQueue) return@pointerInput
+                val velocityTracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = { velocityTracker.resetTracking() },
+                    onVerticalDrag = { change, dragAmount ->
+                        val cur = expandAnim.value
+                        val h = size.height.coerceAtLeast(1).toFloat()
+                        val next = (cur - dragAmount / h).coerceIn(0f, 1f)
+                        if (dragAmount > 0f || cur < 0.999f) {
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            coroutineScope.launch { expandAnim.snapTo(next) }
+                        }
+                    },
+                    onDragEnd = {
+                        val vy = velocityTracker.calculateVelocity().y
+                        if (expandAnim.value < 0.72f || vy > 1100f) {
+                            coroutineScope.launch {
+                                expandAnim.animateTo(0f, tween(220, easing = FastOutLinearInEasing))
+                                latestOnDismiss()
+                            }
+                        } else {
+                            coroutineScope.launch {
+                                expandAnim.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 360f))
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        coroutineScope.launch {
+                            expandAnim.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 360f))
+                        }
+                    }
+                )
+            }
     ) {
-        // Force white status bar & navigation bar icons inside the full-screen modal sheet
+        // Keep status bar & navigation bar icons crisp white over the living backdrop
         val view = LocalView.current
         SideEffect {
-            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-            if (dialogWindow != null) {
-                val controller = WindowCompat.getInsetsController(dialogWindow, view)
+            val window = (view.context as? android.app.Activity)?.window
+                ?: (view.parent as? DialogWindowProvider)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = false
                 controller.isAppearanceLightNavigationBars = false
             }
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            ArtworkBlurBackdrop(palette, themeMode, themeAccent, modifier = Modifier.matchParentSize())
+            ArtworkBlurBackdrop(
+                palette = palette,
+                themeMode = themeMode,
+                accent = themeAccent,
+                animateMotion = true,
+                modifier = Modifier.matchParentSize()
+            )
             if (beatActive && themeMode != ThemeMode.OLED_BLACK && !showLyrics && !showQueue) {
                 val beatColor = if (themeMode == ThemeMode.DYNAMIC) {
                     androidx.compose.ui.graphics.lerp(palette.topColor, palette.accentColor, .25f)
@@ -383,6 +484,7 @@ internal fun FullPlayerModal(
                     onClose = { showQueue = false },
                     onSelect = onQueueSelect,
                     onMove = onQueueMove,
+                    onHarmonicSort = onHarmonicSort,
                     onPlayPause = onPlayPause,
                     onNext = onNext
                 )
@@ -394,7 +496,7 @@ internal fun FullPlayerModal(
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 28.dp)
-                    .padding(top = 10.dp, bottom = 14.dp),
+                    .padding(top = 6.dp, bottom = 22.dp),
                 contentAlignment = Alignment.TopCenter
             ) {
                 val scrollState = rememberScrollState()
@@ -405,49 +507,30 @@ internal fun FullPlayerModal(
                         .fillMaxWidth()
                         .verticalScroll(scrollState, enabled = scrollState.maxValue > 0),
                     handle = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            // Top sheet grabber pill
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 36.dp, height = 5.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.38f))
-                            )
-                            AnimatedVisibility(
-                                visible = mixingLabel.isNotBlank(),
-                                enter = fadeIn(tween(220)) + slideInVertically { -it / 2 },
-                                exit = fadeOut(tween(180)) + slideOutVertically { -it / 2 }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .padding(top = 8.dp)
-                                        .clip(CircleShape)
-                                        .background(themeAccent.copy(alpha = 0.24f))
-                                        .border(1.dp, themeAccent.copy(alpha = 0.55f), CircleShape)
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.GraphicEq,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = mixingLabel,
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
+                        // Top sheet grabber pill
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 5.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.38f))
+                        )
                     },
                     artwork = {
                         val currentArtworkStyle = appearanceConfig.artworkStyle
+                        val playScale by animateFloatAsState(
+                            targetValue = if (isPlaying) 1f else 0.87f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                            label = "artworkPlayScale"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = playScale
+                                    scaleY = playScale
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
                         if (isLoopable) {
                             HorizontalPager(
                                 state = pagerState,
@@ -496,6 +579,7 @@ internal fun FullPlayerModal(
                                 )
                             }
                         }
+                        }
                     },
                     controls = {
                     // 2. Metadata Row: Title + Artist on left, circular translucent Favorite & More buttons on right
@@ -538,7 +622,7 @@ internal fun FullPlayerModal(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
                     val audioBadgeLabel = when {
                         yin.dopActive -> {
@@ -562,14 +646,16 @@ internal fun FullPlayerModal(
                         else -> song.audioQualityBadge.ifBlank { "Audio" }
                     }
 
-                    // 3. Smooth Pill Progress Bar + Tappable Audio Chain Pill + Timestamps
+                    // 3. Expressive Wavy Pill Progress Bar + Tappable Audio Chain Pill + Timestamps
                     PlayerProgressBar(
                         progress = progress,
                         currentPositionMs = currentPositionMs,
                         playbackProgress = playbackProgress,
                         playbackPositionMs = playbackPositionMs,
                         durationMs = durationMs,
+                        isPlaying = isPlaying,
                         audioBadgeLabel = audioBadgeLabel,
+                        mixingLabel = mixingLabel,
                         yinConnected = yinConnected,
                         onAudioBadgeClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -579,7 +665,7 @@ internal fun FullPlayerModal(
                         onSeek = onSeek
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
                     // 4. Playback Controls (Rewind, Play/Pause, FastForward)
                     Row(
@@ -606,35 +692,49 @@ internal fun FullPlayerModal(
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onPlayPause()
                             },
-                            modifier = Modifier.size(80.dp).semantics {
-                                contentDescription = if (isPlaying) "Pausar" else "Reproducir"
-                            }
+                            modifier = Modifier
+                                .size(78.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .semantics {
+                                    contentDescription = if (isPlaying) "Pausar" else "Reproducir"
+                                }
                         ) {
-                            if (isPlaying) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 11.dp, height = 38.dp)
-                                            .clip(RoundedCornerShape(3.5.dp))
-                                            .background(Color.White)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 11.dp, height = 38.dp)
-                                            .clip(RoundedCornerShape(3.5.dp))
-                                            .background(Color.White)
+                            AnimatedContent(
+                                targetState = isPlaying,
+                                transitionSpec = {
+                                    (fadeIn(tween(140)) + scaleIn(tween(180), initialScale = 0.78f)) togetherWith
+                                        (fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.78f))
+                                },
+                                label = "playPauseMorph"
+                            ) { playing ->
+                                if (playing) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 9.dp, height = 30.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(Color.White)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 9.dp, height = 30.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(Color.White)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Reproducir",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(48.dp)
                                     )
                                 }
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Reproducir",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(66.dp)
-                                )
                             }
                         }
 
@@ -651,7 +751,7 @@ internal fun FullPlayerModal(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
                     // 5. Smooth Pill Volume Slider (expands while dragging, no thumb)
                     Row(
@@ -723,7 +823,7 @@ internal fun FullPlayerModal(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
                     // 6. Bottom Bar (Lyrics, Shuffle, Up Next, Repeat, Queue)
                     Row(
@@ -882,15 +982,19 @@ private fun PlayerLayout(
         val artworkPlaceable = measurables[1].measure(Constraints.fixed(artworkSize, artworkSize))
         val contentHeight = handlePlaceable.height + artworkSize + controlsPlaceable.height + gap * 2
         val height = constraints.constrainHeight(maxOf(viewport, contentHeight))
-        val latestArtworkTop = height - controlsPlaceable.height - gap - artworkSize
-        val artworkTop = (viewport * 0.105f).toInt()
-            .coerceIn(handlePlaceable.height + gap, latestArtworkTop)
-        val handleTop = (viewport * 0.015f).toInt()
-            .coerceIn(0, artworkTop - handlePlaceable.height - gap)
+        val handleTop = 2.dp.roundToPx()
+        val earliestArtworkTop = handleTop + handlePlaceable.height + gap
+        val latestArtworkTop = (height - controlsPlaceable.height - gap - artworkSize).coerceAtLeast(earliestArtworkTop)
+        val artworkTop = (handleTop + handlePlaceable.height + (viewport * 0.028f).toInt())
+            .coerceIn(earliestArtworkTop, latestArtworkTop)
+        val artworkBottom = artworkTop + artworkSize
+        val spareSpace = (height - controlsPlaceable.height - artworkBottom - gap).coerceAtLeast(0)
+        val controlsTop = (artworkBottom + gap + (spareSpace * 0.55f).toInt())
+            .coerceAtMost(height - controlsPlaceable.height)
         layout(width, height) {
             handlePlaceable.placeRelative((width - handlePlaceable.width) / 2, handleTop)
             artworkPlaceable.placeRelative((width - artworkSize) / 2, artworkTop)
-            controlsPlaceable.placeRelative(0, height - controlsPlaceable.height)
+            controlsPlaceable.placeRelative(0, controlsTop)
         }
     }
 }
@@ -977,7 +1081,9 @@ private fun PlayerProgressBar(
     playbackProgress: StateFlow<Float>?,
     playbackPositionMs: StateFlow<Long>?,
     durationMs: Long,
+    isPlaying: Boolean,
     audioBadgeLabel: String,
+    mixingLabel: String = "",
     yinConnected: Boolean,
     onAudioBadgeClick: () -> Unit,
     accentColor: Color,
@@ -991,16 +1097,34 @@ private fun PlayerProgressBar(
     var seekFraction by remember { mutableFloatStateOf(0f) }
     val currentFraction = (if (isSeeking) seekFraction else liveProgress).coerceIn(0f, 1f)
     val barHeight by animateDpAsState(
-        targetValue = if (isSeeking) 11.dp else 6.dp,
+        targetValue = if (isSeeking) 11.dp else 5.dp,
         animationSpec = tween(160),
         label = "seekBarHeight"
     )
+    val waveAmp by animateFloatAsState(
+        targetValue = if (isPlaying && !isSeeking) 1f else 0f,
+        animationSpec = tween(320),
+        label = "seekWaveAmp"
+    )
+    val wavePhase = if (waveAmp > 0.01f) {
+        val transition = rememberInfiniteTransition(label = "seekWave")
+        val p by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (PI * 2.0).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "seekWavePhase"
+        )
+        p
+    } else 0f
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
+                .height(26.dp)
                 .pointerInput(durationMs) {
                     detectTapGestures { offset ->
                         val frac = (offset.x / size.width).coerceIn(0f, 1f)
@@ -1026,35 +1150,84 @@ private fun PlayerProgressBar(
                 },
             contentAlignment = Alignment.CenterStart
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(barHeight)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.24f))
-            ) {
+            if (waveAmp > 0.01f) {
+                val activeColor = if (yinConnected) accentColor else Color.White.copy(alpha = 0.92f)
+                Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+                    val midY = size.height / 2f
+                    val activeEnd = (size.width * currentFraction).coerceIn(0f, size.width)
+                    val trackStroke = barHeight.toPx()
+
+                    // Unplayed track
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.22f),
+                        start = Offset(activeEnd, midY),
+                        end = Offset(size.width, midY),
+                        strokeWidth = trackStroke,
+                        cap = StrokeCap.Round
+                    )
+
+                    // Expressive animated wave on played segment
+                    val ampPx = 2.4.dp.toPx() * waveAmp
+                    val waveLen = 34.dp.toPx()
+                    val path = Path()
+                    val step = 3.dp.toPx()
+                    var x = 0f
+                    path.moveTo(0f, midY)
+                    while (x <= activeEnd) {
+                        val edgeFade = (minOf(x, activeEnd - x) / 14.dp.toPx()).coerceIn(0f, 1f)
+                        val y = midY + sin((x / waveLen) * (PI * 2f).toFloat() - wavePhase) * ampPx * edgeFade
+                        path.lineTo(x, y)
+                        x += step
+                    }
+                    path.lineTo(activeEnd, midY)
+                    drawPath(
+                        path = path,
+                        color = activeColor,
+                        style = Stroke(width = trackStroke, cap = StrokeCap.Round)
+                    )
+                    // Playhead dot
+                    drawCircle(
+                        color = Color.White,
+                        radius = 5.5.dp.toPx(),
+                        center = Offset(activeEnd, midY)
+                    )
+                    drawCircle(
+                        color = activeColor.copy(alpha = 0.35f),
+                        radius = 10.dp.toPx(),
+                        center = Offset(activeEnd, midY)
+                    )
+                }
+            } else {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(currentFraction)
-                        .fillMaxHeight()
+                        .fillMaxWidth()
+                        .height(barHeight)
                         .clip(CircleShape)
-                        .background(
-                            if (yinConnected && !isSeeking) accentColor.copy(alpha = .62f)
-                            else Color.White.copy(alpha = if (isSeeking) 0.98f else 0.82f)
-                        )
+                        .background(Color.White.copy(alpha = 0.24f))
                 ) {
-                    if (yinConnected && !isSeeking) PlayerBarShimmer(accentColor, Modifier.fillMaxSize())
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(currentFraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(
+                                if (yinConnected && !isSeeking) accentColor.copy(alpha = .68f)
+                                else Color.White.copy(alpha = if (isSeeking) 0.98f else 0.85f)
+                            )
+                    ) {
+                        if (yinConnected && !isSeeking) PlayerBarShimmer(accentColor, Modifier.fillMaxSize())
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Timestamps row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Timestamps row with mathematically centered stationary status/audio pill
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp)
         ) {
             val curSec = if (isSeeking) {
                 (seekFraction * durationMs / 1000).toLong()
@@ -1062,55 +1235,107 @@ private fun PlayerProgressBar(
                 livePositionMs / 1000
             }
             val remSec = (durationMs / 1000 - curSec).coerceAtLeast(0)
+            val tabularStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
 
             Text(
                 text = String.format("%d:%02d", curSec / 60, curSec % 60),
                 color = Color.White.copy(alpha = 0.55f),
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                style = tabularStyle,
+                modifier = Modifier.align(Alignment.CenterStart)
             )
             Box(
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 52.dp),
                 contentAlignment = Alignment.Center
             ) {
+                val isMixing = mixingLabel.isNotBlank()
                 val pillShape = RoundedCornerShape(999.dp)
-                Row(
+                val pillBg by animateColorAsState(
+                    targetValue = when {
+                        isMixing -> accentColor.copy(alpha = 0.26f)
+                        yinConnected -> accentColor.copy(alpha = 0.16f)
+                        else -> Color.White.copy(alpha = 0.08f)
+                    },
+                    animationSpec = tween(220),
+                    label = "audioPillBg"
+                )
+                val pillBorder by animateColorAsState(
+                    targetValue = when {
+                        isMixing -> accentColor.copy(alpha = 0.62f)
+                        yinConnected -> accentColor.copy(alpha = 0.42f)
+                        else -> Color.White.copy(alpha = 0.14f)
+                    },
+                    animationSpec = tween(220),
+                    label = "audioPillBorder"
+                )
+                Box(
                     modifier = Modifier
                         .clip(pillShape)
-                        .background(if (yinConnected) accentColor.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f))
-                        .border(
-                            0.75.dp,
-                            if (yinConnected) accentColor.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.14f),
-                            pillShape
-                        )
+                        .background(pillBg)
+                        .border(0.75.dp, pillBorder, pillShape)
                         .clickable { onAudioBadgeClick() }
                         .padding(horizontal = 10.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (yinConnected) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(12.dp)
-                        )
+                    AnimatedContent(
+                        targetState = isMixing,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + slideInVertically { it / 3 }) togetherWith
+                                (fadeOut(tween(140)) + slideOutVertically { -it / 3 })
+                        },
+                        label = "audioBadgeMorph"
+                    ) { mixing ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (mixing) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = mixingLabel,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                if (yinConnected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                Text(
+                                    text = audioBadgeLabel,
+                                    color = if (yinConnected) Color.White else Color.White.copy(alpha = 0.78f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        text = audioBadgeLabel,
-                        color = if (yinConnected) Color.White else Color.White.copy(alpha = 0.78f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
             Text(
                 text = String.format("-%d:%02d", remSec / 60, remSec % 60),
                 color = Color.White.copy(alpha = 0.55f),
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                style = tabularStyle,
+                modifier = Modifier.align(Alignment.CenterEnd)
             )
         }
     }

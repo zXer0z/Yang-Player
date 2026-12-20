@@ -1,13 +1,19 @@
 package com.yang.player.ui.screens
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -118,11 +124,28 @@ fun CollectionDetailScreen(
             }
         }
 
+        val listState = rememberLazyListState()
+        val showCollapsedBar by remember {
+            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 380 }
+        }
         CompositionLocalProvider(LocalArtworkAccent provides palette.accentColor) {
             Box(Modifier.fillMaxSize().background(body)) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomContentPadding)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = bottomContentPadding)
+                ) {
                     item {
-                        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .graphicsLayer {
+                                    val offset = if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat() else 1000f
+                                    translationY = offset * 0.34f
+                                    alpha = (1f - (offset / 760f)).coerceIn(0.25f, 1f)
+                                }
+                        ) {
                             Icon(
                                 if (isArtist) Icons.Rounded.Person else Icons.Rounded.Album,
                                 null,
@@ -131,7 +154,7 @@ fun CollectionDetailScreen(
                             )
                             AsyncImage(effectiveCoverUri, title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                             Box(Modifier.fillMaxWidth().height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 48.dp).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .45f), Color.Transparent))))
-                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to body)))
+                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.50f to Color.Transparent, 1f to body)))
                         }
                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(title, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -198,9 +221,52 @@ fun CollectionDetailScreen(
                         }
                     }
                 }
-                // Drawn after the list, so artwork and scrolling content cannot cover the back target.
-                IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(16.dp)
-                    .size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))) {
+                // Collapsing translucent editorial top bar
+                AnimatedVisibility(
+                    visible = showCollapsedBar,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(body.copy(alpha = 0.90f))
+                            .border(
+                                width = 0.5.dp,
+                                color = Color.White.copy(alpha = 0.08f)
+                            )
+                            .statusBarsPadding()
+                            .padding(start = 72.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (tracks.isNotEmpty()) {
+                            FilledIconButton(
+                                onClick = { tracks.firstOrNull()?.let { onPlay(it, tracks) } },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = palette.accentColor,
+                                    contentColor = BackgroundDark
+                                ),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, "Reproducir", modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
+                }
+                // Drawn after the list and header bar so back navigation is always accessible.
+                IconButton(onClick = onBack, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp)
+                    .size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = if (showCollapsedBar) 0.25f else 0.45f))) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver", tint = Color.White)
                 }
             }

@@ -3,6 +3,7 @@ package com.yang.player.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -12,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -20,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -27,11 +30,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yang.player.crossmix.CrossmixAnalysisRepository
 import com.yang.player.data.ListeningHistoryStore
 import com.yang.player.data.ListeningSource
 import com.yang.player.data.TrackListeningStats
+import com.yang.player.data.YangWrappedSummary
+import com.yang.player.data.buildYangWrapped
 import com.yang.player.model.Song
 import com.yang.player.ui.theme.LocalArtworkAccent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private data class ArtistListening(val name: String, val ms: Long, val plays: Long)
@@ -54,6 +62,30 @@ fun StatisticsScreen(
     val profile by remember { ListeningHistoryStore.get(context) }.profile.collectAsState()
     val accent = LocalArtworkAccent.current
     val byId = remember(songs) { songs.associateBy { it.id } }
+    var wrappedSummary by remember { mutableStateOf<YangWrappedSummary?>(null) }
+    val hasAnyListening = remember(profile) { profile.tracks.values.any { it.listenedMs > 0L } }
+
+    wrappedSummary?.let { summary ->
+        YangWrappedOverlay(
+            summary = summary,
+            onClose = { wrappedSummary = null },
+            onPlaySong = onPlay
+        )
+    }
+
+    var openWrappedRequested by remember { mutableStateOf(false) }
+    LaunchedEffect(openWrappedRequested, profile, songs) {
+        if (!openWrappedRequested) return@LaunchedEffect
+        val built = withContext(Dispatchers.IO) {
+            buildYangWrapped(
+                profile = profile,
+                knownSongs = songs,
+                mixMetaOf = { song -> CrossmixAnalysisRepository.readCachedTrackMeta(context, song) }
+            )
+        }
+        wrappedSummary = built
+        openWrappedRequested = false
+    }
 
     var selectedSource by rememberSaveable {
         val hasInitial = initialFilter == ListeningSource.ALL ||
@@ -150,6 +182,41 @@ fun StatisticsScreen(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                         )
                     }
+                }
+            }
+        }
+        if (hasAnyListening) item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.08f))
+                        )
+                    )
+                    .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(22.dp))
+                    .clickable { openWrappedRequested = true }
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(accent.copy(alpha = 0.24f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Tu Yang Wrapped", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Revive tus historias y comparte tu tarjeta",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp
+                    )
                 }
             }
         }

@@ -722,4 +722,20 @@ object Harmony {
         val number = (majorRoot * 7) % 12
         return number to minor
     }
+
+    /** Standard DJ Camelot Wheel label (e.g. "C major" -> "8B", "A minor" -> "8A"). */
+    fun camelotCode(key: String?): String? {
+        val pc = pitchClass(key) ?: return null
+        val minor = key!!.endsWith("minor")
+        val majorRoot = if (minor) (pc + 3) % 12 else pc
+        val number = ((majorRoot * 7) + 7) % 12 + 1
+        return "$number${if (minor) 'A' else 'B'}"
+    }
+
+    fun compatibilityLabel(a: String?, b: String?): String? = when (camelotDistance(a, b)) {
+        0 -> "Armonía perfecta"
+        1 -> "Compatible"
+        2 -> "Cambio de energía"
+        else -> null
+    }
 }

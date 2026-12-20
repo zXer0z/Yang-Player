@@ -22,8 +22,8 @@ android {
         applicationId = "com.yang.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.0.24"
+        versionCode = 26
+        versionName = "1.0.25"
         val yinKeystore = rootProject.file("../MP3_player/build/debug.jks")
         val yinCert = if (yinKeystore.isFile) {
             val yinKeys = KeyStore.getInstance(KeyStore.getDefaultType())

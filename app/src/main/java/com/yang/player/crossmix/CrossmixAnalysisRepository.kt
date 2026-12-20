@@ -256,12 +256,94 @@ class CrossmixAnalysisRepository(
         values.forEach(::writeInt)
     }
 
-    private companion object {
-        const val CacheVersion = 7
-        const val MaxCachedArray = 200_000
-        val HexChars = "0123456789abcdef".toCharArray()
-        const val HeadMs = 150_000L
-        const val MaxTrackMs = 15 * 60_000L
+    companion object {
+        private const val CacheVersion = 7
+        private const val MaxCachedArray = 200_000
+        private val HexChars = "0123456789abcdef".toCharArray()
+        private const val HeadMs = 150_000L
+        private const val MaxTrackMs = 15 * 60_000L
+
+        /**
+         * Reads lightweight BPM / key / Camelot / vibe metadata directly from the
+         * on-disk Crossmix cache without instantiating an audio decoder.
+         */
+        fun readCachedTrackMeta(context: Context, song: com.yang.player.model.Song): TrackMixMeta? {
+            val dir = File(context.applicationContext.cacheDir, "crossmix-analysis-v2")
+            if (!dir.isDirectory) return null
+            val keys = listOf(song.id, song.mediaUri).filter { it.isNotBlank() }.distinct()
+            for (mediaId in keys) {
+                val meta = readMetaFromFile(cacheFileFor(dir, mediaId))
+                if (meta != null) return meta
+            }
+            return null
+        }
+
+        private fun cacheFileFor(dir: File, mediaId: String): File {
+            val digest = MessageDigest.getInstance("SHA-256").digest(mediaId.toByteArray())
+            val hex = CharArray(digest.size * 2)
+            for (i in digest.indices) {
+                val b = digest[i].toInt() and 0xFF
+                hex[i * 2] = HexChars[b ushr 4]
+                hex[i * 2 + 1] = HexChars[b and 0x0F]
+            }
+            return File(dir, String(hex))
+        }
+
+        private fun readMetaFromFile(file: File): TrackMixMeta? = runCatching {
+            if (!file.exists()) return null
+            DataInputStream(BufferedInputStream(file.inputStream())).use { input ->
+                if (input.readInt() != CacheVersion) return null
+                input.readLong() // analyzedMs
+                input.readBoolean() // complete
+                val bpm = input.readFloat().takeUnless { it.isNaN() || it <= 0f }
+                input.readFloat() // bpmConfidence
+                skipLongArray(input) // beatsMs
+                skipIntArray(input) // barBeats
+                skipIntArray(input) // sectionBars
+                val key = input.readUTF().ifBlank { null }
+                input.readFloat() // keyConfidence
+                input.readLong() // leadingSilenceEndMs
+                input.readLong() // trailingSilenceStartMs
+                skipFloatArray(input) // energy
+                skipFloatArray(input) // bass
+                skipFloatArray(input) // brightness
+                val vibe = Vibe(
+                    energy = input.readFloat(),
+                    danceability = input.readFloat(),
+                    brightness = input.readFloat(),
+                    bassWeight = input.readFloat(),
+                    minor = input.readBoolean(),
+                )
+                TrackMixMeta(
+                    bpm = bpm,
+                    key = key,
+                    camelot = Harmony.camelotCode(key),
+                    vibe = vibe,
+                )
+            }
+        }.getOrNull()
+
+        private fun skipLongArray(input: DataInputStream) {
+            val n = input.readInt().coerceIn(0, MaxCachedArray)
+            var remaining = n.toLong() * 8L
+            while (remaining > 0L) {
+                val skipped = input.skip(remaining)
+                if (skipped <= 0L) break
+                remaining -= skipped
+            }
+        }
+
+        private fun skipIntArray(input: DataInputStream) {
+            val n = input.readInt().coerceIn(0, MaxCachedArray)
+            var remaining = n.toLong() * 4L
+            while (remaining > 0L) {
+                val skipped = input.skip(remaining)
+                if (skipped <= 0L) break
+                remaining -= skipped
+            }
+        }
+
+        private fun skipFloatArray(input: DataInputStream) = skipIntArray(input)
     }
 }
 

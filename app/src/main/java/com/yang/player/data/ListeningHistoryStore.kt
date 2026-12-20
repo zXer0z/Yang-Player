@@ -4,7 +4,10 @@ import android.content.Context
 import com.yang.player.model.Song
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Calendar
+import java.util.Locale
 
 /** Private on-device history with per-track metadata snapshots and source tags. */
 class ListeningHistoryStore private constructor(context: Context) {
@@ -33,7 +36,26 @@ class ListeningHistoryStore private constructor(context: Context) {
                 )
             }
         }
-        return ListeningProfile(tracks, preferences.getStringSet("favorites", emptySet()).orEmpty().toSet())
+        val hourly = MutableList(24) { 0L }
+        val monthly = mutableMapOf<String, Long>()
+        runCatching {
+            val arr = JSONArray(preferences.getString("hourly_ms", "[]") ?: "[]")
+            for (i in 0 until minOf(24, arr.length())) {
+                hourly[i] = arr.optLong(i).coerceAtLeast(0L)
+            }
+        }
+        runCatching {
+            val obj = JSONObject(preferences.getString("monthly_ms", "{}") ?: "{}")
+            obj.keys().forEach { month ->
+                monthly[month] = obj.optLong(month).coerceAtLeast(0L)
+            }
+        }
+        return ListeningProfile(
+            tracks = tracks,
+            favoriteIds = preferences.getStringSet("favorites", emptySet()).orEmpty().toSet(),
+            hourlyMs = hourly,
+            monthlyMs = monthly
+        )
     }
 
     @Synchronized
@@ -66,7 +88,7 @@ class ListeningHistoryStore private constructor(context: Context) {
             source = source.ifBlank { previous.source }
         )
         if (previous == updated) return
-        persistTracks(profile, songId, updated)
+        persistTracks(profile, songId, updated, addBucketMs = listenedMs.coerceAtLeast(0L))
     }
 
     /** Saves display metadata for a track (e.g. an unplayed favorite) without altering listening stats. */
@@ -92,7 +114,12 @@ class ListeningHistoryStore private constructor(context: Context) {
         persistTracks(profile, song.id, updated)
     }
 
-    private fun persistTracks(profile: ListeningProfile, songId: String, updated: TrackListeningStats) {
+    private fun persistTracks(
+        profile: ListeningProfile,
+        songId: String,
+        updated: TrackListeningStats,
+        addBucketMs: Long = 0L
+    ) {
         val favs = profile.favoriteIds
         val merged = profile.tracks + (songId to updated)
         val tracks = merged.entries
@@ -118,8 +145,27 @@ class ListeningHistoryStore private constructor(context: Context) {
             if (stats.source.isNotBlank()) obj.put("source", stats.source)
             json.put(id, obj)
         }
-        preferences.edit().putString("tracks", json.toString()).apply()
-        state.value = profile.copy(tracks = tracks)
+        val editor = preferences.edit().putString("tracks", json.toString())
+        var nextHourly = profile.hourlyMs
+        var nextMonthly = profile.monthlyMs
+        if (addBucketMs > 0L) {
+            val cal = Calendar.getInstance()
+            val hour = cal.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23)
+            val monthKey = String.format(Locale.US, "%04d-%02d", cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+            nextHourly = profile.hourlyMs.toMutableList().apply {
+                while (size < 24) add(0L)
+                this[hour] = this[hour] + addBucketMs
+            }
+            nextMonthly = profile.monthlyMs.toMutableMap().apply {
+                this[monthKey] = (this[monthKey] ?: 0L) + addBucketMs
+            }
+            editor.putString("hourly_ms", JSONArray(nextHourly).toString())
+            val monthlyJson = JSONObject()
+            nextMonthly.forEach { (k, v) -> monthlyJson.put(k, v) }
+            editor.putString("monthly_ms", monthlyJson.toString())
+        }
+        editor.apply()
+        state.value = profile.copy(tracks = tracks, hourlyMs = nextHourly, monthlyMs = nextMonthly)
     }
 
     @Synchronized

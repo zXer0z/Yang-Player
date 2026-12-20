@@ -1,6 +1,7 @@
 package com.yang.player.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,12 +62,13 @@ fun AlbumCard(
             modifier = Modifier
                 .size(160.dp)
                 .shadow(
-                    elevation = 6.dp,
+                    elevation = 10.dp,
                     shape = RoundedCornerShape(16.dp),
-                    spotColor = Color(0x66000000)
+                    spotColor = Color(0x88000000)
                 )
                 .clip(RoundedCornerShape(16.dp))
-                .background(SurfaceCard),
+                .background(SurfaceCard)
+                .border(0.75.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(

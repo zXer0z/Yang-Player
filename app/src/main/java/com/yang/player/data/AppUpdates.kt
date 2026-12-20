@@ -28,7 +28,7 @@ internal class AppUpdates(private val context: Context) {
     suspend fun check(force: Boolean): YangRelease? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val lastCheck = prefs.getLong("last_check", 0L)
-        if (!force && now - lastCheck in 0L until 24 * 60 * 60 * 1000L) return@withContext null
+        if (!force && now - lastCheck in 0L until AUTO_CHECK_INTERVAL_MS) return@withContext null
         val response = connect(URI("https://api.github.com/repos/zXer0z/Yang-Player/releases/latest"), api = true)
         val release = try {
             response.inputStream.use { input ->
@@ -51,6 +51,13 @@ internal class AppUpdates(private val context: Context) {
         val version = release.optString("tag_name").takeIf { it.startsWith("v") }?.drop(1)
             ?: return@withContext null
         if (!isNewerYangVersion(version, BuildConfig.VERSION_NAME)) return@withContext null
+        if (!force) {
+            val dismissedVersion = prefs.getString("dismissed_version", null)
+            val dismissedAt = prefs.getLong("dismissed_at", 0L)
+            if (dismissedVersion == version && now - dismissedAt in 0L until DISMISS_COOLDOWN_MS) {
+                return@withContext null
+            }
+        }
         val assets = release.getJSONArray("assets")
         val asset = (0 until assets.length()).asSequence().map(assets::getJSONObject).singleOrNull {
             it.optString("name") == "Yang-Player-$version.apk" && it.optString("state") == "uploaded"
@@ -152,8 +159,17 @@ internal class AppUpdates(private val context: Context) {
         throw IOException("Demasiadas redirecciones al consultar GitHub.")
     }
 
+    fun dismiss(version: String) {
+        prefs.edit()
+            .putString("dismissed_version", version)
+            .putLong("dismissed_at", System.currentTimeMillis())
+            .apply()
+    }
+
     companion object {
         private const val MAX_APK_BYTES = 128L * 1024 * 1024
+        private const val AUTO_CHECK_INTERVAL_MS = 2L * 60 * 60 * 1000L
+        private const val DISMISS_COOLDOWN_MS = 24L * 60 * 60 * 1000L
     }
 }
 

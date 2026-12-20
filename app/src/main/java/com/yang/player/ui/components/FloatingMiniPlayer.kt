@@ -21,6 +21,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,10 +94,19 @@ fun FloatingMiniPlayer(
     modifier: Modifier = Modifier,
     outerPadding: Boolean = true,
     glassTint: Color = MiniPlayerGlass,
-    borderTint: Color = MiniPlayerBorder
+    borderTint: Color = MiniPlayerBorder,
+    playbackProgress: StateFlow<Float>? = null,
+    onPreviousClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val accent = LocalArtworkAccent.current
+    val openThresholdPx = remember(density) { with(density) { 24.dp.toPx() } }
+    val skipThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(if (pressed) 0.98f else 1f, tween(120), label = "miniPress")
     val contentHorizontal by animateDpAsState(if (compact) 8.dp else 14.dp, tween(550), label = "miniHorizontal")
     val contentVertical by animateDpAsState(if (compact) 4.dp else 10.dp, tween(550), label = "miniVertical")
     val artworkSize by animateDpAsState(if (compact) 40.dp else 48.dp, tween(550), label = "miniArtwork")
@@ -115,6 +133,10 @@ fun FloatingMiniPlayer(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = if (outerPadding) 14.dp else 0.dp, vertical = if (outerPadding) 6.dp else 0.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .shadow(
                 elevation = 16.dp,
                 shape = RoundedCornerShape(24.dp),
@@ -123,7 +145,36 @@ fun FloatingMiniPlayer(
             )
             .clip(RoundedCornerShape(24.dp))
             .border(1.dp, borderTint, RoundedCornerShape(24.dp))
-            .clickable {
+            .pointerInput(currentSong?.id, onMiniPlayerClick, onNextClick, onPreviousClick) {
+                var totalDx = 0f
+                var totalDy = 0f
+                detectDragGestures(
+                    onDragStart = {
+                        totalDx = 0f
+                        totalDy = 0f
+                    },
+                    onDrag = { change, dragAmount ->
+                        totalDx += dragAmount.x
+                        totalDy += dragAmount.y
+                        if (abs(totalDy) > abs(totalDx) && totalDy < -openThresholdPx) {
+                            change.consume()
+                        } else if (abs(totalDx) > abs(totalDy) && abs(totalDx) > 12f) {
+                            change.consume()
+                        }
+                    },
+                    onDragEnd = {
+                        if (totalDy < -openThresholdPx && abs(totalDy) >= abs(totalDx)) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onMiniPlayerClick()
+                        } else if (abs(totalDx) > skipThresholdPx && abs(totalDx) > abs(totalDy)) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (totalDx < 0f) onNextClick()
+                            else onPreviousClick?.invoke()
+                        }
+                    }
+                )
+            }
+            .clickable(interactionSource = interactionSource, indication = null) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onMiniPlayerClick()
             }
@@ -232,5 +283,38 @@ fun FloatingMiniPlayer(
             }
 
         }
+        if (currentSong != null && playbackProgress != null) {
+            MiniPlayerProgressHairline(
+                playbackProgress = playbackProgress,
+                accent = accent,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressHairline(
+    playbackProgress: StateFlow<Float>,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val progress by playbackProgress.collectAsState()
+    val clamped = progress.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp)
+            .height(2.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.White.copy(alpha = 0.10f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(clamped)
+                .height(2.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(accent.copy(alpha = 0.88f))
+        )
     }
 }

@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
@@ -52,6 +54,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -63,9 +66,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import com.yang.player.crossmix.CrossmixAnalysisRepository
+import com.yang.player.crossmix.Harmony
+import com.yang.player.crossmix.TrackMixMeta
 import com.yang.player.model.Song
 import com.yang.player.ui.theme.LocalArtworkAccent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 private data class QueueRow(val key: Long, val song: Song)
 
@@ -77,14 +85,17 @@ fun QueuePane(
     onClose: () -> Unit,
     onSelect: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
+    onHarmonicSort: () -> Unit = {},
     onPlayPause: () -> Unit,
     onNext: () -> Unit
 ) {
+    val context = LocalContext.current
     val accent = LocalArtworkAccent.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val list = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0))
     var rows by remember { mutableStateOf(queue.mapIndexed { index, song -> QueueRow(index.toLong(), song) }) }
+    var mixMeta by remember { mutableStateOf<Map<String, TrackMixMeta>>(emptyMap()) }
     var nextKey by remember { mutableLongStateOf(queue.size.toLong()) }
     var draggedKey by remember { mutableStateOf<Long?>(null) }
     var playingKeyDuringDrag by remember { mutableStateOf<Long?>(null) }
@@ -93,6 +104,15 @@ fun QueuePane(
     val move by rememberUpdatedState(onMove)
 
     LaunchedEffect(queue) {
+        val loaded = withContext(Dispatchers.IO) {
+            buildMap {
+                for (song in queue) {
+                    val meta = CrossmixAnalysisRepository.readCachedTrackMeta(context, song)
+                    if (meta != null) put(song.id, meta)
+                }
+            }
+        }
+        mixMeta = loaded
         if (rows.map { it.song } != queue) {
             draggedKey = null
             val available = rows.groupBy { it.song.id to it.song.mediaUri }
@@ -152,6 +172,34 @@ fun QueuePane(
                 Text("Cola de reproducción", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Text("${rows.size} canciones · Mantén y arrastra el asa", color = Color.White.copy(alpha = 0.50f), fontSize = 11.sp)
             }
+            if (rows.size - currentIndex > 2) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.16f))
+                        .border(0.75.dp, accent.copy(alpha = 0.45f), CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onHarmonicSort()
+                        }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = "Ordenar cola armónicamente",
+                        tint = accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        "Armónico",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
         if (rows.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -193,6 +241,40 @@ fun QueuePane(
                         Column(Modifier.weight(1f)) {
                             Text(row.song.title, color = if (current) accent else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(row.song.artist, color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val rowMeta = mixMeta[row.song.id]
+                            val badge = rowMeta?.badgeText().orEmpty()
+                            if (badge.isNotBlank()) {
+                                val currentKey = rows.getOrNull(currentIndex)?.song?.id?.let { mixMeta[it]?.key }
+                                val compat = if (index == currentIndex + 1) Harmony.compatibilityLabel(currentKey, rowMeta?.key) else null
+                                Row(
+                                    modifier = Modifier.padding(top = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = badge,
+                                        color = if (compat != null) accent else Color.White.copy(alpha = 0.48f),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    if (compat != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(accent)
+                                        )
+                                        Text(
+                                            text = compat,
+                                            color = accent.copy(alpha = 0.9f),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Box(Modifier.size(48.dp)
                             .semantics {

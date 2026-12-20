@@ -1,6 +1,7 @@
 package com.yang.player.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +43,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.yang.player.model.Song
+import com.yang.player.ui.theme.LocalArtworkAccent
 import com.yang.player.ui.theme.SurfaceCard
 import com.yang.player.ui.theme.TextMuted
 import com.yang.player.ui.theme.TextWhite
@@ -100,12 +103,13 @@ private fun CleanSongHeroItem(
             modifier = Modifier
                 .size(210.dp)
                 .shadow(
-                    elevation = 8.dp,
+                    elevation = 12.dp,
                     shape = RoundedCornerShape(18.dp),
-                    spotColor = Color(0x66000000)
+                    spotColor = Color(0x88000000)
                 )
                 .clip(RoundedCornerShape(18.dp))
-                .background(SurfaceCard),
+                .background(SurfaceCard)
+                .border(0.75.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -120,6 +124,30 @@ private fun CleanSongHeroItem(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f))
+                        )
+                    )
+            )
+            val accent = LocalArtworkAccent.current
+            if (isPlaying) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.90f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text("SONANDO", color = Color.Black, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -153,11 +181,12 @@ private fun CleanSongHeroItem(
 
             Spacer(modifier = Modifier.width(8.dp))
 
+            val playTint = if (isPlaying) LocalArtworkAccent.current else Color.White
             Box(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(playTint)
                     .clickable { onPlayToggle() },
                 contentAlignment = Alignment.Center
             ) {
